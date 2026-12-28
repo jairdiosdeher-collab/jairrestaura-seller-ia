@@ -56,17 +56,26 @@ const STOPWORDS = new Set([
   'hoy', 'ahora', 'aqui', 'ahi', 'alli', 'bien', 'mal', 'mucho', 'poco',
   'tanto', 'tambien', 'solo', 'solamente', 'parece', 'creo', 'digo',
   'deberia', 'debo', 'aceptan', 'acepta', 'reciben', 'recibe', 'ofrecen',
-  'ofrece', 'venden', 'vende', 'manejan', 'maneja', 'cuesta', 'vale',
-  'cuanto', 'cuanta', 'precio', 'costo', 'valor', 'tarifa', 'incluye',
-  'trae', 'consiste', 'trata', 'comenzar', 'empezar', 'iniciar', 'pagar',
-  'pago', 'pagos', 'medio', 'medios', 'metodo', 'metodos', 'forma', 'formas',
-  'caro', 'cara', 'costoso', 'costosa', 'elevado', 'elevada', 'contratar',
-  'contratarla', 'contratarlo', 'comprar', 'comprarla', 'comprarlo',
-  'adquirir', 'adquirirla', 'adquirirlo', 'tomarla', 'tomarlo', 'agendar',
-  'agendarla', 'reservar', 'reservarla', 'hablar', 'persona', 'humano',
-  'asesor', 'alguien', 'tengo', 'duda', 'dudas', 'informacion', 'info',
-  'servicio', 'servicios', 'producto', 'productos', 'catalogo', 'opciones',
-  'usted', 'ustedes', 'nosotros', 'mio', 'mia', 'tuyo', 'tuya',
+  'ofrece', 'venden', 'vende', 'manejan', 'maneja', 'cuesta', 'cuestan',
+  'vale', 'valen', 'cuanto', 'cuanta', 'precio', 'precios', 'costo',
+  'costos', 'valor', 'valores', 'tarifa', 'tarifas', 'incluye', 'incluyen',
+  'incluido', 'incluidos', 'incluida', 'incluidas', 'trae', 'traen',
+  'consiste', 'trata', 'comenzar', 'empezar', 'iniciar', 'pagar', 'pago',
+  'pagos', 'medio', 'medios', 'metodo', 'metodos', 'forma', 'formas',
+  'caro', 'cara', 'costoso', 'costosa', 'elevado', 'elevada', 'economico',
+  'economica', 'barato', 'barata', 'contratar', 'contratarla', 'contratarlo',
+  'comprar', 'comprarla', 'comprarlo', 'adquirir', 'adquirirla', 'adquirirlo',
+  'tomarla', 'tomarlo', 'agendar', 'agendarla', 'reservar', 'reservarla',
+  'hablar', 'persona', 'humano', 'asesor', 'alguien', 'tengo', 'duda',
+  'dudas', 'informacion', 'info', 'servicio', 'servicios', 'producto',
+  'productos', 'catalogo', 'opciones', 'opcion', 'plan', 'planes',
+  'modalidad', 'modalidades', 'varios', 'varias', 'diferente', 'diferentes',
+  'diferencia', 'diferencias', 'compara', 'comparar', 'comparame',
+  'comparacion', 'comparativa', 'describe', 'describeme', 'describir',
+  'descripcion', 'explica', 'explicame', 'cuentame', 'hablame', 'recibo',
+  'recibe', 'beneficio', 'beneficios', 'caracteristica', 'caracteristicas',
+  'detalle', 'detalles', 'tres', 'dos', 'uno', 'usted', 'ustedes',
+  'nosotros', 'mio', 'mia', 'tuyo', 'tuya',
 ]);
 
 function normalizeText(text: string): string {
@@ -106,10 +115,14 @@ function formatMoneySimple(amount: number, currency: string): string {
   }
 }
 
+function typeLabel(type: EngineCatalogItem['type']): string {
+  return type === 'servicio' ? 'Servicio' : 'Producto';
+}
+
 function availabilityText(p: EngineCatalogItem): string {
   if (!p.available) return 'no está disponible por el momento';
   if (p.stock === null) return 'disponible';
-  if (p.stock > 0) return `disponible (${p.stock} ${p.stock === 1 ? 'cupo/unidad' : 'cupos/unidades'} registrados)`;
+  if (p.stock > 0) return `disponible (${p.stock} ${p.stock === 1 ? 'cupo/unidad registrada' : 'cupos/unidades registrados'})`;
   return 'agotado actualmente';
 }
 
@@ -153,7 +166,6 @@ function scoreProduct(text: string, p: EngineCatalogItem): number {
     }
   }
 
-  // Slight boost if exact unique phrase fragment appears
   if (nameNorm.includes('diagnostico') && q.includes('diagnostico')) score += 2;
   if (nameNorm.includes('guia') && (q.includes('guia') || q.includes('manual'))) score += 2;
   if (nameNorm.includes('implementacion') && q.includes('implementacion')) score += 2;
@@ -169,14 +181,27 @@ function findDirectProductMatches(text: string, catalog: EngineCatalogItem[]): E
     .map((item) => item.product);
 }
 
+function findUniqueNameHint(q: string, catalog: EngineCatalogItem[]): EngineCatalogItem | null {
+  const hints: Array<[RegExp, string]> = [
+    [/\bsesion\b/, 'sesion'],
+    [/\bdiagnostico\b/, 'diagnostico'],
+    [/\b(guia|manual)\b/, 'guia'],
+    [/\bimplementacion\b/, 'implementacion'],
+  ];
+  for (const [rx, token] of hints) {
+    if (!rx.test(q)) continue;
+    const hits = catalog.filter((p) => normalizeText(p.name).includes(token));
+    if (hits.length === 1) return hits[0];
+  }
+  return null;
+}
+
 function matchUnambiguousProduct(text: string, catalog: EngineCatalogItem[]): EngineCatalogItem | null {
   const msgNorm = normalizeText(text);
   const exactHits = catalog.filter((p) => {
     const nameNorm = normalizeText(p.name);
     return nameNorm.length >= 4 && msgNorm.includes(nameNorm);
   });
-  // If more than one catalog item is explicitly named (e.g. focal product + alternative),
-  // treat this turn as ambiguous so we keep the customer's original focal product.
   if (exactHits.length === 1) return exactHits[0];
   if (exactHits.length > 1) return null;
 
@@ -198,14 +223,12 @@ function resolveContextProduct(
 ): EngineCatalogItem | null {
   const start = Math.max(0, history.length - 10);
 
-  // 1. Prefer the most recent unambiguous product named directly by the customer
   for (let i = history.length - 1; i >= start; i--) {
     if (history[i].sender !== 'cliente') continue;
     const hit = matchUnambiguousProduct(history[i].text, catalog);
     if (hit) return hit;
   }
 
-  // 2. Otherwise fall back to the most recent unambiguous single-product assistant turn
   for (let i = history.length - 1; i >= start; i--) {
     if (history[i].sender === 'cliente') continue;
     const hit = matchUnambiguousProduct(history[i].text, catalog);
@@ -246,6 +269,18 @@ function findMatchingFaq(
   return best?.faq ?? null;
 }
 
+function findPlansFaq(faqs: EngineFAQItem[], productName?: string): EngineFAQItem | null {
+  const pNorm = productName ? normalizeText(productName) : '';
+  for (const faq of faqs) {
+    const text = normalizeText(`${faq.question} ${faq.answer}`);
+    if (!/\b(plan|planes|modalidad|modalidades)\b/.test(text)) continue;
+    if (!pNorm || text.includes(pNorm)) {
+      return faq;
+    }
+  }
+  return null;
+}
+
 function pickGreetingName(contactName?: string): string {
   if (!contactName) return '';
   const lower = contactName.trim().toLowerCase();
@@ -254,8 +289,246 @@ function pickGreetingName(contactName?: string): string {
 }
 
 function formatShortOptionLine(p: EngineCatalogItem): string {
-  const promo = p.promotion ? ` (${p.promotion})` : '';
-  return `• ${p.name}: ${formatMoneySimple(p.price, p.currency)} — ${p.description}${promo}`;
+  const promo = p.promotion ? ` · Promoción registrada: ${p.promotion}` : '';
+  return `• ${p.name} (${typeLabel(p.type)} · ${p.category}): ${formatMoneySimple(p.price, p.currency)} — ${p.description} [${availabilityText(p)}${promo}]`;
+}
+
+function formatStructuredCatalogItem(
+  p: EngineCatalogItem,
+  dims: { desc: boolean; price: boolean; plans: boolean; deliverables: boolean },
+  plansFaq: EngineFAQItem | null,
+): string {
+  const lines: string[] = [`${p.name} (${typeLabel(p.type)} · ${p.category})`];
+  if (dims.desc || dims.deliverables) {
+    lines.push(`• Descripción registrada: ${p.description}`);
+  }
+  if (dims.price) {
+    const promo = p.promotion ? ` | Promoción registrada: ${p.promotion}` : '';
+    lines.push(
+      `• Precio oficial (${typeLabel(p.type).toLowerCase()} individual, no es precio de un plan): ${formatMoneySimple(p.price, p.currency)} · ${availabilityText(p)}${promo}`,
+    );
+  }
+  if (dims.plans) {
+    lines.push(
+      plansFaq
+        ? `• Planes/modalidades registrados: ${plansFaq.answer}`
+        : `• Planes incluidos: No hay planes ni modalidades diferenciados registrados para este ${typeLabel(p.type).toLowerCase()}.`,
+    );
+  }
+  return lines.join('\n');
+}
+
+function formatGroupedCatalog(
+  catalog: EngineCatalogItem[],
+  opts: { includePlansNote: boolean; showDetailedDimensions?: boolean },
+  faqs: EngineFAQItem[],
+): string {
+  const products = catalog.filter((p) => p.type === 'producto');
+  const services = catalog.filter((p) => p.type === 'servicio');
+  const blocks: string[] = [];
+
+  if (opts.showDetailedDimensions) {
+    if (products.length > 0) {
+      blocks.push(
+        `PRODUCTOS REGISTRADOS:\n${products
+          .map((p) =>
+            formatStructuredCatalogItem(
+              p,
+              { desc: true, price: true, plans: true, deliverables: true },
+              findPlansFaq(faqs, p.name),
+            ),
+          )
+          .join('\n\n')}`,
+      );
+    }
+    if (services.length > 0) {
+      blocks.push(
+        `SERVICIOS REGISTRADOS:\n${services
+          .map((p) =>
+            formatStructuredCatalogItem(
+              p,
+              { desc: true, price: true, plans: true, deliverables: true },
+              findPlansFaq(faqs, p.name),
+            ),
+          )
+          .join('\n\n')}`,
+      );
+    }
+    return blocks.join('\n\n');
+  }
+
+  if (products.length > 0) {
+    blocks.push(`Productos:\n${products.map(formatShortOptionLine).join('\n')}`);
+  }
+  if (services.length > 0) {
+    blocks.push(`Servicios:\n${services.map(formatShortOptionLine).join('\n')}`);
+  }
+  if (opts.includePlansNote) {
+    blocks.push(
+      'Nota sobre planes y modalidades: Ninguna de estas opciones tiene planes ni modalidades diferenciados registrados en el catálogo; cada valor corresponde al producto o servicio individual.',
+    );
+  }
+  return blocks.join('\n\n');
+}
+
+function formatCatalogComparison(catalog: EngineCatalogItem[], faqs: EngineFAQItem[]): string {
+  const ordered = [...catalog].sort((a, b) => a.price - b.price);
+  const itemsBlock = ordered
+    .map((p, idx) => {
+      const plansFaq = findPlansFaq(faqs, p.name);
+      const promoLine = p.promotion ? p.promotion : 'Ninguna registrada';
+      const plansLine = plansFaq
+        ? plansFaq.answer
+        : 'Sin planes ni modalidades diferenciados registrados';
+      return [
+        `${idx + 1}. ${p.name}`,
+        `   • Tipo y categoría: ${typeLabel(p.type)} · ${p.category}`,
+        `   • Precio oficial individual: ${formatMoneySimple(p.price, p.currency)}`,
+        `   • Disponibilidad: ${availabilityText(p)}`,
+        `   • Enfoque/descripción registrada: ${p.description}`,
+        `   • Promoción registrada: ${promoLine}`,
+        `   • Planes incluidos: ${plansLine}`,
+      ].join('\n');
+    })
+    .join('\n\n');
+
+  const summaryLines: string[] = [];
+  if (ordered.length >= 2) {
+    const cheapest = ordered[0];
+    const highest = ordered[ordered.length - 1];
+    summaryLines.push(
+      `Diferencias principales según los datos registrados: la opción de menor inversión es ${cheapest.name} (${typeLabel(cheapest.type).toLowerCase()}, ${formatMoneySimple(cheapest.price, cheapest.currency)}) y la de mayor inversión es ${highest.name} (${typeLabel(highest.type).toLowerCase()}, ${formatMoneySimple(highest.price, highest.currency)}).`,
+    );
+  }
+  summaryLines.push(
+    'No existen planes ni submodalidades diferenciados registrados dentro de estas opciones, ni voy a inventar características o beneficios fuera de lo documentado.',
+  );
+
+  return `Comparación oficial de las ${ordered.length} opciones registradas (ordenadas de menor a mayor inversión):\n\n${itemsBlock}\n\n${summaryLines.join(' ')}\n\n¿Cuál se adapta mejor a lo que buscas? Si quieres, puedo profundizar en una opción puntual o ayudarte con el siguiente paso.`;
+}
+
+function buildSingleProductMultiIntentReply(params: {
+  product: EngineCatalogItem;
+  bizName: string;
+  addr: string;
+  dims: {
+    desc: boolean;
+    price: boolean;
+    plans: boolean;
+    deliverables: boolean;
+    buy: boolean;
+  };
+  namedMissingPlan: string | null;
+  plansFaq: EngineFAQItem | null;
+}): SellerAIReply {
+  const { product: p, bizName, addr, dims, namedMissingPlan, plansFaq } = params;
+  const kindLower = typeLabel(p.type).toLowerCase();
+  const sections: string[] = [];
+  let requiresHuman = false;
+  let intent: SellerAIReply['intent'] = 'consulta_detalle';
+
+  if (namedMissingPlan) {
+    sections.push(
+      `Plan solicitado ("${namedMissingPlan}"): no existe ningún "${namedMissingPlan}" registrado en el catálogo oficial de ${bizName} para ${p.name}, así que no voy a inventar su precio ni sus características. He dejado la consulta marcada para que un asesor humano te aclare o confirme si manejan una modalidad personalizada.`,
+    );
+    requiresHuman = true;
+    intent = 'producto_inexistente';
+  }
+
+  if (dims.desc || dims.deliverables) {
+    sections.push(`Descripción registrada: ${p.description}`);
+  }
+
+  if (dims.price) {
+    const promo = p.promotion ? ` · Promoción registrada: "${p.promotion}".` : '';
+    sections.push(
+      `Precio oficial: ${formatMoneySimple(p.price, p.currency)} — ${availabilityText(p)}. Este valor corresponde al ${kindLower} individual, no a un plan separado.${promo}`,
+    );
+  }
+
+  if (dims.deliverables) {
+    const linkInfo = p.purchaseUrl ? ` Enlace oficial registrado: ${p.purchaseUrl}.` : '';
+    sections.push(
+      `Qué incluye / qué recibes al contratar: únicamente lo descrito arriba.${linkInfo} No hay entregables adicionales, horarios exactos ni beneficios extra registrados en el catálogo, y prefiero no inventarlos.`,
+    );
+  }
+
+  if (dims.plans && !namedMissingPlan) {
+    if (plansFaq) {
+      sections.push(`Planes y modalidades registrados: ${plansFaq.answer}`);
+    } else {
+      sections.push(
+        `Planes incluidos: no hay planes ni modalidades diferenciados registrados para ${p.name}; se ofrece como un único ${kindLower} por ${formatMoneySimple(p.price, p.currency)} · ${availabilityText(p)} (precio del ${kindLower} individual, no de un plan).`,
+      );
+    }
+  }
+
+  if (dims.buy) {
+    intent = 'interes_compra';
+    if (!p.available || (p.stock !== null && p.stock <= 0)) {
+      sections.push(
+        `Cómo comenzar: en este momento ${p.name} figura como ${availabilityText(p)}, por lo que no puedo gestionar una reserva ni confirmar disponibilidad. Puedo escalar tu consulta a atención humana.`,
+      );
+      requiresHuman = true;
+    } else if (p.purchaseUrl) {
+      sections.push(
+        `Cómo comenzar: puedes revisar el proceso en el enlace oficial ${p.purchaseUrl}. No confirmo pagos ni ventas hasta que sean verificados externamente.`,
+      );
+    } else {
+      sections.push(
+        `Cómo comenzar: en este momento no hay un enlace de pago ni agenda automática configurado en el catálogo, así que no puedo confirmar reservas ni pagos desde aquí. He marcado la conversación para atención humana; si deseas que te contacten, comparte tu nombre, teléfono o correo y confírmame si autorizas su registro.`,
+      );
+      requiresHuman = true;
+    }
+  }
+
+  const activeDimCount =
+    Number(dims.desc) +
+    Number(dims.price) +
+    Number(dims.plans) +
+    Number(dims.deliverables) +
+    Number(dims.buy);
+
+  if (activeDimCount === 1 && dims.price && !namedMissingPlan) {
+    intent = 'consulta_precio';
+  }
+
+  let header = `Sobre ${p.name} (${typeLabel(p.type)} · ${p.category})${addr}:`;
+  if (dims.plans && activeDimCount === 1 && !namedMissingPlan) {
+    header = plansFaq
+      ? `Sobre los planes registrados para ${p.name}${addr}:`
+      : `No hay planes diferenciados registrados para ${p.name}${addr}. Esto es lo oficial en el catálogo:`;
+    if (plansFaq && !dims.price) {
+      sections.push(
+        `Referencia oficial actual: ${formatMoneySimple(p.price, p.currency)} — ${availabilityText(p)} (precio del ${kindLower} individual, no de un plan).`,
+      );
+    }
+  }
+
+  const closing = requiresHuman
+    ? ''
+    : dims.plans || dims.deliverables || dims.desc
+      ? '\n\nSi necesitas confirmar una modalidad personalizada, fechas o detalles fuera del catálogo, puedo pasarte con un asesor humano.'
+      : '\n\n¿Te gustaría saber si se ajusta a tu caso o revisar cómo comenzar?';
+
+  const reasonParts: string[] = [];
+  if (dims.desc) reasonParts.push('descripción');
+  if (dims.price) reasonParts.push('precio');
+  if (dims.plans) reasonParts.push('planes');
+  if (dims.deliverables) reasonParts.push('qué incluye');
+  if (dims.buy) reasonParts.push('cómo comenzar');
+
+  return {
+    reply: `${header}\n\n${sections.map((s) => `• ${s}`).join('\n')}${closing}`,
+    engineUsed: 'local',
+    intent,
+    matchedProductIds: [p.id],
+    shouldCaptureLead: false,
+    suggestedFollowUpReason: namedMissingPlan
+      ? `Consultó un plan no registrado (${namedMissingPlan}) para ${p.name}`
+      : `Consultó ${reasonParts.join(', ')} de ${p.name}`,
+    requiresHuman,
+  };
 }
 
 export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIReply {
@@ -266,7 +539,6 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
   const biz = input.business;
   const availableCatalog = input.catalog.filter((p) => p.available);
 
-  // Exclude current user message when searching prior history
   const priorHistory =
     input.history.length > 0 &&
     input.history[input.history.length - 1].sender === 'cliente' &&
@@ -274,55 +546,133 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       ? input.history.slice(0, -1)
       : input.history;
 
-  // Intent signals (ordered cleanly without collisions)
+  // Intent signals (combinable — no longer mutually exclusive!)
   const wantsHuman =
-    /(hablar con (una |un )?(persona|humano|asesor|alguien|encargado|representante)|persona real|asesor humano|atencion humana|agente humano|necesito un humano|quiero un asesor|llamar|hablar con jair|hablar con el director|queja|reclamo|urgente|soporte humano)/.test(q);
+    /(hablar con (una |un )?(persona|humano|asesor|alguien|encargado|representante)|persona real|asesor humano|atencion humana|agente humano|necesito un humano|quiero un asesor|llamar|hablar con jair|hablar con el director|queja|reclamo|urgente|soporte humano)/.test(
+      q,
+    );
 
   const asksPaymentMethods =
-    /(medios? de pago|metodos? de pago|formas? de pago|como (se |puedo )?paga|donde pago|aceptan (tarjeta|nequi|daviplata|pse|efectivo|transferencia|paypal|credito|debito)|transferencia bancaria|nequi|daviplata|pse|wompi|mercado pago|stripe|paypal|cuotas|financiacion|pago contra entrega)/.test(q);
+    /(medios? de pago|metodos? de pago|formas? de pago|como (se |puedo )?paga|donde pago|aceptan (tarjeta|nequi|daviplata|pse|efectivo|transferencia|paypal|credito|debito)|transferencia bancaria|nequi|daviplata|pse|wompi|mercado pago|stripe|paypal|cuotas|financiacion|pago contra entrega)/.test(
+      q,
+    );
 
   const hasObjection =
-    /(caro|cara|costoso|costosa|elevado|elevada|muy alto|mucho dinero|no tengo (plata|dinero|presupuesto)|presupuesto|vale la pena|por que deberia|justifica|no estoy segur|dudo|tengo dudas sobre|pensarlo|mas tarde|sin tiempo|no se si me sirve|garantia|descuento)/.test(q);
+    /(caro|cara|costoso|costosa|elevado|elevada|muy alto|mucho dinero|no tengo (plata|dinero|presupuesto)|presupuesto|vale la pena|por que deberia|justifica|no estoy segur|dudo|tengo dudas sobre|pensarlo|mas tarde|sin tiempo|no se si me sirve|garantia|descuento)/.test(
+      q,
+    );
+
+  const picksCheapest =
+    /(el mas economic[oa]|la mas economic[oa]|mas economic[oa]|mas barat[oa]|menor (precio|costo|valor|inversion)|precio mas bajo|mas accesible|opcion mas economica)/.test(
+      q,
+    );
+
+  const picksMostExpensive =
+    /(el mas car[oa]|la mas car[oa]|mayor (precio|costo|valor|inversion)|mas complet[oa])/.test(q);
 
   const showsBuyIntent =
-    /(quiero (contratar|comprar|adquirir|tomar|empezar|inscribirme|reservar|agendar|esta|este)|contratarl[ao]|comprarl[ao]|adquirirl[ao]|agendarl[ao]|reservarl[ao]|tomarl[ao]|lo llevo|la llevo|como (puedo )?(comenzar|empezar|iniciar|contratar|comprar|adquirir|inscribirme)|pasos para (contratar|comprar|empezar|comenzar)|estoy list[ao]|me animo)/.test(q);
+    /(quiero (contratar|comprar|adquirir|tomar|empezar|inscribirme|reservar|agendar|esta|este|el mas|la mas)|contratarl[ao]|comprarl[ao]|adquirirl[ao]|agendarl[ao]|reservarl[ao]|tomarl[ao]|lo llevo|la llevo|como (puedo )?(comenzar|empezar|iniciar|contratar|comprar|adquirir|inscribirme)|pasos para (contratar|comprar|empezar|comenzar)|estoy list[ao]|me animo)/.test(
+      q,
+    );
 
-  const asksDetails =
-    /(que incluye|que trae|que abarca|que contiene|en que consiste|de que trata|cuales son los detalles|dame detalles|mas detalles|mas informacion|caracteristicas|beneficios|duracion|que se hace en|como es la sesion|como es el servicio|como es el producto|como funciona (esa|ese|esta|este|la |el ))/.test(q);
+  const asksDescription =
+    /(describeme|describe|describir|descripcion|de que trata|en que consiste|que es\b|cuentame sobre|hablame de|explicame)/.test(
+      q,
+    );
+
+  const asksDeliverables =
+    /(que incluye[n]?|que trae[n]?|que abarca[n]?|que contiene[n]?|que recibo|que recibe|al contratar|beneficios?|caracteristicas?|cuales son los detalles|dame detalles|mas detalles|mas informacion|duracion|que se hace en|como es la sesion|como es el servicio|como es el producto|como funciona (esa|ese|esta|este|la |el ))/.test(
+      q,
+    );
+
+  const asksPlans =
+    /(\bplanes?\b|\bplan\b|\bmodalidad(es)?\b|\bpaquetes?\b|\bversion(es)?\b|\bsuscripcion(es)?\b)/.test(
+      q,
+    );
+
+  const namedPlanMatch = q.match(
+    /\bplan\s+(basico|estandar|intermedio|pro|premium|vip|gold|plata|oro|platino|elite|empresarial|avanzado|inicial|gratis|gratuito|mensual|anual|personalizado|familiar|corporativo)\b/,
+  );
+  const namedMissingPlan = namedPlanMatch ? `Plan ${namedPlanMatch[1]}` : null;
+
+  const asksCompare =
+    /(compar(a|ar|ame|acion|ativa)|diferencias?\s+(entre|de)|en que se diferencian|cual es la diferencia|\bvs\b|\bversus\b|entre los (tres|dos)|los tres productos|los tres servicios|las tres opciones|todas las opciones)/.test(
+      q,
+    );
 
   const asksPrice =
-    /(cuanto cuesta|cuanto vale|cuanto sale|cual es el precio|cual es el costo|cual es el valor|que precio|que costo|que valor|tarifa|inversion|precio de|costo de|valor de|\bprecio\b|\bcosto\b|\bcuesta\b|\bvale\b)/.test(q);
+    /(cuanto cuesta[n]?|cuanto vale[n]?|cuanto sale[n]?|cual es el precio|cual es el costo|cual es el valor|que precio|que costo|que valor|\btarifas?\b|\binversion\b|\bprecios?\b|\bcostos?\b|\bcuesta[n]?\b|\bvale[n]?\b)/.test(
+      q,
+    );
 
   const asksServices =
-    /(que servicios|cuales servicios|servicios (ofrecen|tienen|manejan|hay|disponibles)|que tipo de servicios|lista de servicios|\bservicios\b)/.test(q);
+    /(que servicios|cuales servicios|servicios (ofrecen|tienen|manejan|hay|disponibles)|que tipo de servicios|lista de servicios|\bservicios\b)/.test(
+      q,
+    );
 
   const asksProducts =
-    /(que productos|cuales productos|productos (ofrecen|tienen|venden|hay|disponibles)|lista de productos|\bproductos\b)/.test(q);
+    /(que productos|cuales productos|productos (ofrecen|tienen|venden|hay|disponibles)|lista de productos|\bproductos\b)/.test(
+      q,
+    );
 
   const asksCatalog =
-    /(que ofrecen|que tienen|que venden|que manejan|catalogo|opciones disponibles|que hay disponible|ver opciones)/.test(q);
+    /(que ofrecen|que tienen|que venden|que manejan|catalogo|opciones disponibles|que hay disponible|ver opciones)/.test(
+      q,
+    );
 
   const isGreeting =
-    /^(hola|buenos dias|buenas tardes|buenas noches|buenas|saludos|que tal|hey|como estas)\b/.test(q) &&
+    /^(hola|buenos dias|buenas tardes|buenas noches|buenas|saludos|que tal|hey|como estas)\b/.test(
+      q,
+    ) &&
     extractKeywords(input.userMessage).length <= 2 &&
     !asksServices &&
     !asksProducts &&
     !asksCatalog &&
     !asksPrice &&
+    !asksDescription &&
+    !asksDeliverables &&
+    !asksPlans &&
+    !asksCompare &&
     !asksPaymentMethods &&
+    !showsBuyIntent &&
     !wantsHuman;
 
   const hasAnaphora =
-    /(\besa\b|\bese\b|\beso\b|\besta\b|\beste\b|\bella\b|contratarl[ao]|comprarl[ao]|adquirirl[ao]|agendarl[ao]|reservarl[ao]|tomarl[ao]|la sesion|el servicio|el producto|la guia|el manual|incluye|costosa|costoso|cara|caro|comenzar|empezar)/.test(q);
+    /(\besa\b|\bese\b|\beso\b|\besta\b|\beste\b|\bella\b|contratarl[ao]|comprarl[ao]|adquirirl[ao]|agendarl[ao]|reservarl[ao]|tomarl[ao]|el producto|la sesion|el servicio|la guia|el manual|incluye|costosa|costoso|cara|caro|comenzar|empezar)/.test(
+      q,
+    );
 
-  // Resolve products
+  const hasMultiDetailIntent =
+    asksDescription || asksDeliverables || asksPlans || asksPrice || showsBuyIntent;
+
+  // Resolve products (priority: superlative pick -> direct match -> unique name hint -> conversation context)
   const directMatches = findDirectProductMatches(input.userMessage, input.catalog);
+  const superlativeProduct =
+    directMatches.length === 0 && availableCatalog.length > 0
+      ? picksCheapest
+        ? [...availableCatalog].sort((a, b) => a.price - b.price)[0]
+        : picksMostExpensive
+          ? [...availableCatalog].sort((a, b) => b.price - a.price)[0]
+          : null
+      : null;
+
+  const uniqueHint =
+    !superlativeProduct && directMatches.length === 0
+      ? findUniqueNameHint(q, input.catalog)
+      : null;
+
   const contextProduct =
-    directMatches.length === 0 && (hasAnaphora || asksDetails || asksPrice || hasObjection || showsBuyIntent)
+    !superlativeProduct &&
+    directMatches.length === 0 &&
+    !asksCompare &&
+    !asksServices &&
+    !asksProducts &&
+    !asksCatalog &&
+    (hasAnaphora || hasMultiDetailIntent || hasObjection)
       ? resolveContextProduct(priorHistory, input.catalog)
       : null;
 
-  const focusedProduct = directMatches[0] ?? contextProduct ?? null;
+  const focusedProduct = superlativeProduct ?? directMatches[0] ?? uniqueHint ?? contextProduct ?? null;
 
   // 1. Human escalation requested explicitly
   if (wantsHuman) {
@@ -347,7 +697,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       .filter(Boolean)
       .join(' y ');
     return {
-      reply: `Gracias por compartir tu ${sharedWhat}${extracted.detectedName ? `, ${extracted.detectedName}` : addr}. Para cuidar tu privacidad, solo registraré esos datos en el CRM de ${biz.name} si confirmas que nos autorizas utilizarlos para atender tu consulta y dar seguimiento.\n\nMientras tanto, ¿deseas avanzar con algún servicio en especial o prefieres que un asesor humano retome la conversación?`,
+      reply: `Gracias por compartir tu ${sharedWhat}${extracted.detectedName ? `, ${extracted.detectedName}` : addr}. Para cuidar tu privacidad, solo registraré esos datos en el CRM de ${biz.name} si confirmas que nos autorizas utilizarlos para atender tu consulta y dar seguimiento.\n\nMientras tanto, ¿deseas avanzar con algún producto o servicio en especial o prefieres que un asesor humano retome la conversación?`,
       engineUsed: 'local',
       intent: 'datos_contacto',
       matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
@@ -389,7 +739,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 4. Objection handling (empathetic, consultative, value-based, alternative without pressure)
+  // 4. Objection handling (empathetic, consultative, value-based, real alternative without pressure)
   if (hasObjection) {
     if (focusedProduct) {
       const lowerAlt = availableCatalog
@@ -397,7 +747,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         .sort((a, b) => a.price - b.price)[0];
 
       const altSentence = lowerAlt
-        ? `\n\nSi prefieres comenzar con una inversión menor, también tenemos registrada la opción ${lowerAlt.name} (${formatMoneySimple(lowerAlt.price, lowerAlt.currency)}), enfocada en: ${lowerAlt.description}`
+        ? `\n\nSi prefieres comenzar con una inversión menor, también tenemos registrada la opción ${lowerAlt.name} (${typeLabel(lowerAlt.type).toLowerCase()}, ${formatMoneySimple(lowerAlt.price, lowerAlt.currency)}), enfocada en: ${lowerAlt.description}`
         : '';
 
       const promoNote = focusedProduct.promotion
@@ -432,9 +782,70 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 5. Purchase intent / "how do I start?"
-  if (showsBuyIntent) {
-    if (focusedProduct) {
+  // 5. Explicit comparison across catalog options
+  if (asksCompare && !focusedProduct) {
+    if (availableCatalog.length === 0) {
+      return {
+        reply: `En este momento no hay productos ni servicios activos en el catálogo de ${biz.name} para comparar. He marcado la consulta para que una persona del equipo pueda ayudarte.`,
+        engineUsed: 'local',
+        intent: 'consulta_producto',
+        matchedProductIds: [],
+        shouldCaptureLead: false,
+        suggestedFollowUpReason: 'Solicitó comparación con catálogo vacío',
+        requiresHuman: true,
+        ...extracted,
+      };
+    }
+    return {
+      reply: formatCatalogComparison(availableCatalog, input.faqs),
+      engineUsed: 'local',
+      intent: 'consulta_producto',
+      matchedProductIds: availableCatalog.map((p) => p.id),
+      shouldCaptureLead: false,
+      suggestedFollowUpReason: 'Comparó las opciones del catálogo',
+      requiresHuman: false,
+      ...extracted,
+    };
+  }
+
+  // 6. Named nonexistent plan with NO matching product
+  if (namedMissingPlan && !focusedProduct) {
+    const generalPlansFaq = findPlansFaq(input.faqs);
+    if (!generalPlansFaq) {
+      const optionsBlock =
+        availableCatalog.length > 0
+          ? `\n\nLas opciones oficiales que sí tenemos registradas (productos y servicios individuales, sin planes diferenciados) son:\n${formatGroupedCatalog(availableCatalog, { includePlansNote: false }, input.faqs)}`
+          : '';
+      return {
+        reply: `Revisé el catálogo oficial y las preguntas frecuentes de ${biz.name}, pero no existe ningún "${namedMissingPlan}" registrado ni planes diferenciados definidos, así que no voy a inventar precios ni beneficios.\n\nHe marcado esta consulta para atención humana, quien podrá confirmarte si existe alguna modalidad especial.${optionsBlock}`,
+        engineUsed: 'local',
+        intent: 'producto_inexistente',
+        matchedProductIds: [],
+        shouldCaptureLead: false,
+        suggestedFollowUpReason: `Consultó plan inexistente (${namedMissingPlan})`,
+        requiresHuman: true,
+        ...extracted,
+      };
+    }
+  }
+
+  // 7. Focused product — single OR combined multi-intent handling!
+  if (focusedProduct && !asksServices && !asksProducts && !asksCatalog && !asksCompare) {
+    const hasAnyRequestedDim =
+      asksDescription || asksPrice || asksPlans || asksDeliverables || showsBuyIntent || Boolean(namedMissingPlan);
+
+    // Pure purchase intent with no extra questions keeps a warm, direct closing response
+    if (
+      showsBuyIntent &&
+      !asksDescription &&
+      !asksPrice &&
+      !asksPlans &&
+      !asksDeliverables &&
+      !namedMissingPlan
+    ) {
+      const cheapestNote = superlativeProduct && picksCheapest
+        ? `Es nuestra opción de menor inversión registrada en el catálogo.`
+        : '';
       if (!focusedProduct.available || (focusedProduct.stock !== null && focusedProduct.stock <= 0)) {
         return {
           reply: `Qué bueno saber de tu interés en ${focusedProduct.name}${addr}. Sin embargo, en este momento figura como ${availabilityText(focusedProduct)} en el catálogo, por lo que no puedo gestionar una reserva ni confirmar disponibilidad.\n\nSi deseas, puedo escalar tu consulta a atención humana para confirmar si habrá próximos cupos.`,
@@ -447,10 +858,9 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
           ...extracted,
         };
       }
-
       if (focusedProduct.purchaseUrl) {
         return {
-          reply: `Me alegra que quieras avanzar con ${focusedProduct.name} (${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}, ${availabilityText(focusedProduct)})${addr}.\n\nEstos son los pasos para comenzar:\n1. Revisa los detalles en el enlace oficial registrado: ${focusedProduct.purchaseUrl}\n2. Realiza el proceso únicamente por ese canal oficial; yo no confirmo pagos ni ventas hasta que sean verificados externamente.\n3. Si deseas acompañamiento para resolver dudas antes de avanzar, dime si me autorizas registrar tus datos de contacto o te conecto con un asesor humano.`,
+          reply: `Me alegra que quieras avanzar con ${focusedProduct.name} (${typeLabel(focusedProduct.type)}, ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}, ${availabilityText(focusedProduct)})${addr}. ${cheapestNote}\n\nEstos son los pasos para comenzar:\n1. Revisa los detalles en el enlace oficial registrado: ${focusedProduct.purchaseUrl}\n2. Realiza el proceso únicamente por ese canal oficial; yo no confirmo pagos ni ventas hasta que sean verificados externamente.\n3. Si deseas acompañamiento antes de avanzar, dime si me autorizas registrar tus datos de contacto o te conecto con un asesor humano.`,
           engineUsed: 'local',
           intent: 'interes_compra',
           matchedProductIds: [focusedProduct.id],
@@ -460,9 +870,9 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
           ...extracted,
         };
       }
-
+      const promoClause = focusedProduct.promotion ? ` (${focusedProduct.promotion})` : '';
       return {
-        reply: `Excelente decisión${addr}. ${focusedProduct.name} tiene un valor oficial de ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)} y figura como ${availabilityText(focusedProduct)}.\n\nPara ser transparente contigo, en este momento no hay un enlace de pago ni agenda automática configurado en el catálogo, así que no puedo confirmar reservas, cobros ni pagos desde aquí.\n\nEl siguiente paso es coordinarlo directamente con el equipo humano de ${biz.name}. He dejado esta conversación preparada para atención humana; si además quieres que te contacten, por favor indícame tu nombre, teléfono o correo y confírmame si autorizas su registro.`,
+        reply: `Excelente decisión${addr}. ${cheapestNote ? `${cheapestNote} ` : ''}${focusedProduct.name} (${typeLabel(focusedProduct.type)}) tiene un valor oficial de ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}${promoClause} y figura como ${availabilityText(focusedProduct)}.\n\nPara ser transparente contigo, en este momento no hay un enlace de pago ni agenda automática configurado en el catálogo, así que no puedo confirmar reservas, cobros ni pagos desde aquí.\n\nEl siguiente paso es coordinarlo directamente con el equipo humano de ${biz.name}. He dejado esta conversación preparada para atención humana; si además quieres que te contacten, por favor indícame tu nombre, teléfono o correo y confírmame si autorizas su registro.`,
         engineUsed: 'local',
         intent: 'interes_compra',
         matchedProductIds: [focusedProduct.id],
@@ -473,71 +883,37 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       };
     }
 
-    if (availableCatalog.length > 0) {
-      const options = availableCatalog
-        .slice(0, 4)
-        .map((p) => `• ${p.name} (${formatMoneySimple(p.price, p.currency)})`)
-        .join('\n');
-      return {
-        reply: `Con mucho gusto te ayudo a comenzar${addr}. Para orientarte correctamente sin confirmar pagos ni reservas antes de tiempo, ¿cuál de nuestras opciones registradas te interesa?\n\n${options}\n\nCuando me indiques cuál es, te compartiré el estado real de disponibilidad y el paso siguiente.`,
-        engineUsed: 'local',
-        intent: 'interes_compra',
-        matchedProductIds: availableCatalog.slice(0, 4).map((p) => p.id),
-        shouldCaptureLead: false,
-        suggestedFollowUpReason: 'Expresó intención de compra sin indicar opción específica',
-        requiresHuman: false,
-        ...extracted,
-      };
+    // Combined multi-intent or specific dimension query for a single catalog item
+    if (hasAnyRequestedDim) {
+      const built = buildSingleProductMultiIntentReply({
+        product: focusedProduct,
+        bizName: biz.name,
+        addr,
+        dims: {
+          desc: asksDescription,
+          price: asksPrice,
+          plans: asksPlans,
+          deliverables: asksDeliverables,
+          buy: showsBuyIntent,
+        },
+        namedMissingPlan,
+        plansFaq: findPlansFaq(input.faqs, focusedProduct.name),
+      });
+      return { ...built, ...extracted };
     }
-  }
 
-  // 6. What does it include / details?
-  if (asksDetails && focusedProduct) {
-    const promoLine = focusedProduct.promotion
-      ? `\n• Promoción registrada: ${focusedProduct.promotion}`
+    // General single-product mention
+    const promoClause = focusedProduct.promotion
+      ? `\n• Promoción vigente registrada: ${focusedProduct.promotion}.`
       : '';
-    const linkLine = focusedProduct.purchaseUrl
+    const linkClause = focusedProduct.purchaseUrl
       ? `\n• Enlace oficial: ${focusedProduct.purchaseUrl}`
       : '';
     return {
-      reply: `Esto es exactamente lo que tenemos documentado sobre ${focusedProduct.name} (${focusedProduct.type === 'servicio' ? 'Servicio' : 'Producto'} de ${focusedProduct.category}):\n\n• Descripción registrada: ${focusedProduct.description}\n• Valor oficial: ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}\n• Disponibilidad: ${availabilityText(focusedProduct)}${promoLine}${linkLine}\n\nNo tengo registrados entregables adicionales, horarios exactos ni condiciones técnicas más allá de esa descripción, y prefiero no inventarlos. Si deseas confirmar un detalle específico (por ejemplo fechas o modalidad), puedo pasarte con un asesor humano.`,
-      engineUsed: 'local',
-      intent: 'consulta_detalle',
-      matchedProductIds: [focusedProduct.id],
-      shouldCaptureLead: false,
-      suggestedFollowUpReason: `Consultó qué incluye ${focusedProduct.name}`,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  // 7. Price inquiry (specific item or context item)
-  if (asksPrice && focusedProduct) {
-    const promoClause = focusedProduct.promotion
-      ? ` En el catálogo también figura esta nota promocional: "${focusedProduct.promotion}".`
-      : '';
-    return {
-      reply: `El valor oficial de ${focusedProduct.name} es ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)} y actualmente está ${availabilityText(focusedProduct)}.${promoClause}\n\nSi quieres, te cuento qué incluye exactamente según lo registrado o te ayudo a evaluar si se adapta a lo que buscas.`,
-      engineUsed: 'local',
-      intent: 'consulta_precio',
-      matchedProductIds: [focusedProduct.id],
-      shouldCaptureLead: false,
-      suggestedFollowUpReason: `Consultó precio de ${focusedProduct.name}`,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  // 8. Specific product match (general inquiry about a known catalog item)
-  if (directMatches.length > 0 && !asksServices && !asksProducts && !asksCatalog) {
-    const p = directMatches[0];
-    const promoClause = p.promotion ? `\nPromoción vigente registrada: ${p.promotion}.` : '';
-    const linkClause = p.purchaseUrl ? `\nEnlace oficial: ${p.purchaseUrl}` : '';
-    return {
-      reply: `Sobre ${p.name} (${p.type === 'servicio' ? 'Servicio' : 'Producto'} · ${p.category}): ${p.description}\n\nSu valor oficial es ${formatMoneySimple(p.price, p.currency)} y se encuentra ${availabilityText(p)}.${promoClause}${linkClause}\n\n¿Te gustaría saber si se ajusta a tu caso, revisar otra alternativa o coordinar el siguiente paso?`,
+      reply: `Sobre ${focusedProduct.name} (${typeLabel(focusedProduct.type)} · ${focusedProduct.category}):\n\n• Descripción registrada: ${focusedProduct.description}\n• Valor oficial individual: ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}\n• Disponibilidad: ${availabilityText(focusedProduct)}\n• Planes incluidos: sin planes ni modalidades diferenciados registrados.${promoClause}${linkClause}\n\n¿Te gustaría evaluar si se ajusta a tu caso, revisar otra alternativa o coordinar el siguiente paso?`,
       engineUsed: 'local',
       intent: 'consulta_producto',
-      matchedProductIds: [p.id],
+      matchedProductIds: [focusedProduct.id],
       shouldCaptureLead: false,
       suggestedFollowUpReason: null,
       requiresHuman: false,
@@ -545,12 +921,81 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 9. Explicit FAQ match (only when question genuinely aligns with FAQ keywords)
+  // 8. Multi-intent query WITHOUT a specific product named (e.g. "Hola, descríbeme el producto, el precio y los planes incluidos")
+  const multiIntentCount =
+    Number(asksDescription) + Number(asksPrice) + Number(asksPlans) + Number(asksDeliverables);
+  if (
+    !focusedProduct &&
+    (multiIntentCount >= 2 || asksPlans) &&
+    !asksServices &&
+    !asksProducts &&
+    !asksCatalog
+  ) {
+    if (availableCatalog.length === 0) {
+      return {
+        reply: `En este momento el catálogo de ${biz.name} no tiene productos ni servicios publicados, así que no puedo darte precios, descripciones ni planes. He marcado la consulta para atención humana.`,
+        engineUsed: 'local',
+        intent: 'consulta_detalle',
+        matchedProductIds: [],
+        shouldCaptureLead: false,
+        suggestedFollowUpReason: 'Consulta de detalle/planes con catálogo vacío',
+        requiresHuman: true,
+        ...extracted,
+      };
+    }
+
+    const askedSummary: string[] = [];
+    if (asksDescription) askedSummary.push('descripción');
+    if (asksDeliverables) askedSummary.push('qué incluye');
+    if (asksPrice) askedSummary.push('precio');
+    if (asksPlans) askedSummary.push('planes incluidos');
+
+    const summaryList =
+      askedSummary.length > 1
+        ? `${askedSummary.slice(0, -1).join(', ')} y ${askedSummary[askedSummary.length - 1]}`
+        : askedSummary[0];
+
+    const intro =
+      multiIntentCount >= 2
+        ? `Con mucho gusto${addr}. Como no especificaste cuál opción buscas, te comparto de forma organizada estos datos (${summaryList}) de todo nuestro catálogo oficial, distinguiendo productos y servicios:`
+        : `Sobre planes y modalidades en ${biz.name}${addr}: actualmente no hay planes ni submodalidades diferenciados registrados en el catálogo. Cada opción se ofrece de forma individual así:`;
+
+    return {
+      reply: `${intro}\n\n${formatGroupedCatalog(availableCatalog, { includePlansNote: false, showDetailedDimensions: true }, input.faqs)}\n\nImportante: no existen planes diferenciados (como básico, pro o premium) ni entregables adicionales fuera de lo descrito arriba. Indícame cuál de estas opciones te interesa y me concentro únicamente en ella, o dime si deseas hablar con un asesor humano.`,
+      engineUsed: 'local',
+      intent: 'consulta_detalle',
+      matchedProductIds: availableCatalog.map((p) => p.id),
+      shouldCaptureLead: false,
+      suggestedFollowUpReason: `Consultó ${askedSummary.join(', ')} del catálogo`,
+      requiresHuman: false,
+      ...extracted,
+    };
+  }
+
+  // 9. Purchase intent with no product specified
+  if (showsBuyIntent && availableCatalog.length > 0) {
+    const options = availableCatalog
+      .slice(0, 4)
+      .map((p) => `• ${p.name} (${typeLabel(p.type)} — ${formatMoneySimple(p.price, p.currency)})`)
+      .join('\n');
+    return {
+      reply: `Con mucho gusto te ayudo a comenzar${addr}. Para orientarte correctamente sin confirmar pagos ni reservas antes de tiempo, ¿cuál de nuestras opciones registradas te interesa?\n\n${options}\n\nCuando me indiques cuál es (o si prefieres la más económica), te compartiré el estado real de disponibilidad y el paso siguiente.`,
+      engineUsed: 'local',
+      intent: 'interes_compra',
+      matchedProductIds: availableCatalog.slice(0, 4).map((p) => p.id),
+      shouldCaptureLead: false,
+      suggestedFollowUpReason: 'Expresó intención de compra sin indicar opción específica',
+      requiresHuman: false,
+      ...extracted,
+    };
+  }
+
+  // 10. Explicit FAQ match
   if (!asksServices && !asksProducts && !asksCatalog) {
     const faqMatch = findMatchingFaq(input.userMessage, input.faqs);
     if (faqMatch) {
       return {
-        reply: `${faqMatch.answer}\n\n¿Deseas revisar alguno de nuestros servicios o prefieres conversar con un asesor humano?`,
+        reply: `${faqMatch.answer}\n\n¿Deseas revisar alguno de nuestros productos o servicios o prefieres conversar con un asesor humano?`,
         engineUsed: 'local',
         intent: 'pregunta_frecuente',
         matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
@@ -562,8 +1007,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     }
   }
 
-  // 10. Listing services specifically
-  if (asksServices) {
+  // 11. Listing services specifically
+  if (asksServices && !asksProducts) {
     const services = availableCatalog.filter((p) => p.type === 'servicio');
     const productsCount = availableCatalog.filter((p) => p.type === 'producto').length;
     if (services.length === 0) {
@@ -583,9 +1028,9 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         ? `\n\nAdemás, contamos con ${productsCount} ${productsCount === 1 ? 'producto digital registrado por si también quieres conocerlo' : 'productos registrados por si también quieres conocerlos'}.`
         : '';
     return {
-      reply: `Actualmente en ${biz.name} ofrecemos estos servicios oficiales:\n\n${services.map(formatShortOptionLine).join('\n\n')}${extraProductNote}\n\n¿Cuál se parece más a lo que necesitas hoy? Puedo explicarte en detalle qué incluye o ayudarte a decidir sin compromiso.`,
+      reply: `Actualmente en ${biz.name} ofrecemos estos servicios oficiales (cada valor corresponde al servicio individual, sin planes diferenciados registrados):\n\n${services.map(formatShortOptionLine).join('\n\n')}${extraProductNote}\n\n¿Cuál se parece más a lo que necesitas hoy? Puedo explicarte en detalle qué incluye o ayudarte a decidir sin compromiso.`,
       engineUsed: 'local',
-      intent: 'consulta_producto',
+      intent: asksPrice ? 'consulta_precio' : 'consulta_producto',
       matchedProductIds: services.map((p) => p.id),
       shouldCaptureLead: false,
       suggestedFollowUpReason: null,
@@ -594,40 +1039,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 11. Listing products specifically
-  if (asksProducts) {
-    const prods = availableCatalog.filter((p) => p.type === 'producto');
-    const servicesCount = availableCatalog.filter((p) => p.type === 'servicio').length;
-    if (prods.length === 0) {
-      return {
-        reply: `Por ahora no tenemos productos físicos o digitales cargados en el catálogo de ${biz.name}${servicesCount > 0 ? `, aunque sí contamos con ${servicesCount} ${servicesCount === 1 ? 'servicio disponible' : 'servicios disponibles'}` : ''}. ¿Te gustaría conocerlos o hablar con un asesor humano?`,
-        engineUsed: 'local',
-        intent: 'consulta_producto',
-        matchedProductIds: [],
-        shouldCaptureLead: false,
-        suggestedFollowUpReason: null,
-        requiresHuman: servicesCount === 0,
-        ...extracted,
-      };
-    }
-    const extraServiceNote =
-      servicesCount > 0
-        ? `\n\nSi buscas acompañamiento personalizado, también tenemos ${servicesCount} ${servicesCount === 1 ? 'servicio disponible' : 'servicios disponibles'}.`
-        : '';
-    return {
-      reply: `Estos son los productos disponibles actualmente en ${biz.name}:\n\n${prods.map(formatShortOptionLine).join('\n\n')}${extraServiceNote}\n\nDime sobre cuál deseas conocer más detalles.`,
-      engineUsed: 'local',
-      intent: 'consulta_producto',
-      matchedProductIds: prods.map((p) => p.id),
-      shouldCaptureLead: false,
-      suggestedFollowUpReason: null,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  // 12. Full catalog or general price list
-  if (asksCatalog || asksPrice) {
+  // 12. Products / full catalog / general price list (organized and distinguishing Producto vs Servicio!)
+  if (asksProducts || asksCatalog || asksPrice) {
     if (availableCatalog.length === 0) {
       return {
         reply: `En este momento el catálogo de ${biz.name} no tiene productos ni servicios publicados, así que no inventaré precios ni existencias. ¿Deseas que pase tu mensaje a atención humana para darte información oficial?`,
@@ -640,13 +1053,24 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         ...extracted,
       };
     }
+
+    const header = asksProducts
+      ? `Con gusto${addr}. En nuestro catálogo oficial distinguimos entre productos digitales y servicios; actualmente estas son todas las opciones disponibles y sus precios:`
+      : `Con gusto${addr}. Esto es lo que tenemos disponible hoy en ${biz.name}, organizado por tipo:`;
+
+    const grouped = formatGroupedCatalog(
+      availableCatalog,
+      { includePlansNote: asksPlans || asksPrice || asksProducts, showDetailedDimensions: false },
+      input.faqs,
+    );
+
     return {
-      reply: `Con gusto${addr}. Esto es lo que tenemos disponible hoy en ${biz.name}:\n\n${availableCatalog.map(formatShortOptionLine).join('\n\n')}\n\n¿Cuál llama más tu atención o qué objetivo estás buscando resolver?`,
+      reply: `${header}\n\n${grouped}\n\n¿Cuál llama más tu atención? Puedo detallarte una opción específica, compararlas o ayudarte a comenzar sin compromiso.`,
       engineUsed: 'local',
-      intent: asksPrice ? 'consulta_precio' : 'consulta_producto',
+      intent: asksPrice && !asksProducts && !asksCatalog ? 'consulta_precio' : 'consulta_producto',
       matchedProductIds: availableCatalog.map((p) => p.id),
       shouldCaptureLead: false,
-      suggestedFollowUpReason: asksPrice ? 'Solicitó lista de precios' : null,
+      suggestedFollowUpReason: asksPrice ? 'Solicitó información de precios y catálogo' : null,
       requiresHuman: false,
       ...extracted,
     };
@@ -655,7 +1079,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
   // 13. Greeting
   if (isGreeting) {
     return {
-      reply: `${biz.welcomeMessage || `¡Hola${addr}! Soy SELLER JAIR, asistente comercial de ${biz.name}.`}\n\nPuedo contarte qué servicios o productos están disponibles, precios reales del catálogo y resolver tus dudas con honestidad. ¿Qué necesitas hoy?`,
+      reply: `${biz.welcomeMessage || `¡Hola${addr}! Soy SELLER JAIR, asistente comercial de ${biz.name}.`}\n\nPuedo contarte qué productos y servicios están disponibles, precios reales del catálogo, comparar opciones o resolver tus dudas con honestidad. ¿Qué necesitas hoy?`,
       engineUsed: 'local',
       intent: 'saludo',
       matchedProductIds: [],
@@ -679,11 +1103,11 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       availableCatalog.length > 0
         ? `\n\nLo que sí tenemos registrado oficialmente en ${biz.name} hoy es:\n${availableCatalog
             .slice(0, 3)
-            .map((p) => `• ${p.name} (${formatMoneySimple(p.price, p.currency)})`)
+            .map((p) => `• ${p.name} (${typeLabel(p.type)} — ${formatMoneySimple(p.price, p.currency)})`)
             .join('\n')}`
         : '';
     return {
-      reply: `Gracias por preguntar${addr}. Revisé el catálogo y las preguntas frecuentes oficiales de ${biz.name} y no tengo información registrada sobre eso, por lo que no voy a inventar disponibilidad, características ni precios.\n\nHe marcado esta conversación para revisión de un asesor humano, quien podrá confirmarte si existe fuera del catálogo o darte una orientación exacta.${altText}\n\n¿Te gustaría explorar alguna de estas opciones mientras tanto?`,
+      reply: `Gracias por preguntar${addr}. Revisé el catálogo y las preguntas frecuentes oficiales de ${biz.name} y no tengo información registrada sobre eso, por lo que no voy a inventar disponibilidad, planes, características ni precios.\n\nHe marcado esta conversación para revisión de un asesor humano, quien podrá confirmarte si existe fuera del catálogo o darte una orientación exacta.${altText}\n\n¿Te gustaría explorar alguna de estas opciones mientras tanto?`,
       engineUsed: 'local',
       intent: 'producto_inexistente',
       matchedProductIds: [],
@@ -696,7 +1120,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
 
   // 15. General calm fallback
   return {
-    reply: `Gracias por escribirnos${addr}. Para ayudarte con información precisa —sin inventar nada que no esté en nuestro catálogo— puedes preguntarme por los servicios disponibles, precios, qué incluye alguna opción o solicitar atención con una persona del equipo.`,
+    reply: `Gracias por escribirnos${addr}. Para ayudarte con información precisa —sin inventar nada que no esté en nuestro catálogo— puedes preguntarme por los productos o servicios disponibles, sus precios, qué incluye alguna opción, si tiene planes diferenciados o solicitar atención con una persona del equipo.`,
     engineUsed: 'local',
     intent: 'general',
     matchedProductIds: [],
