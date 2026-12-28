@@ -4,7 +4,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type Request, type Response } from 'express';
-import { generateSellerReply, getAIStatus, type SellerChatRequest } from './server/ai.ts';
+import { generateSellerReply, getAIStatus, sanitizeChatPayload } from './server/ai.ts';
+import {
+  handleWebhookIncoming,
+  handleWebhookStatus,
+  timingSafeEqualStr,
+} from './server/webhooks.ts';
 
 dotenv.config();
 
@@ -15,17 +20,6 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
-
-// In-memory webhook event log (capped at 50 entries)
-interface WebhookLog {
-  id: string;
-  channel: string;
-  receivedAt: string;
-  verified: boolean;
-  summary: string;
-}
-
-const webhookLogs: WebhookLog[] = [];
 
 // In-memory admin security lock state (hashed with scrypt)
 interface StoredAdminHash {
@@ -66,31 +60,11 @@ app.get('/api/ai/status', (_req: Request, res: Response) => {
 
 app.post('/api/ai/chat', async (req: Request, res: Response) => {
   try {
-    const body = req.body as Partial<SellerChatRequest>;
-    if (!body || typeof body.userMessage !== 'string' || !body.userMessage.trim()) {
+    const payload = sanitizeChatPayload(req.body);
+    if (!payload) {
       res.status(400).json({ error: 'El mensaje del cliente es obligatorio.' });
       return;
     }
-
-    const payload: SellerChatRequest = {
-      provider: body.provider || 'auto',
-      userMessage: body.userMessage.trim().slice(0, 2000),
-      history: Array.isArray(body.history) ? body.history.slice(-12) : [],
-      business: {
-        name: String(body.business?.name || 'JAIRRESTAURA SELLER IA').slice(0, 120),
-        director: String(body.business?.director || 'Pastor Psicólogo Jair Hernández').slice(0, 120),
-        sector: String(body.business?.sector || 'Servicios y Automatización Comercial').slice(0, 120),
-        currency: String(body.business?.currency || 'COP').slice(0, 10),
-        toneGuidelines: String(body.business?.toneGuidelines || '').slice(0, 600),
-        objectionGuidelines: String(body.business?.objectionGuidelines || '').slice(0, 600),
-        welcomeMessage: String(body.business?.welcomeMessage || '').slice(0, 400),
-      },
-      catalog: Array.isArray(body.catalog) ? body.catalog.slice(0, 50) : [],
-      faqs: Array.isArray(body.faqs) ? body.faqs.slice(0, 40) : [],
-      contactName: typeof body.contactName === 'string' ? body.contactName.slice(0, 80) : undefined,
-      contactAuthorized: Boolean(body.contactAuthorized),
-      ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, 120) : undefined,
-    };
 
     const result = await generateSellerReply(payload);
     res.json(result);
@@ -106,53 +80,15 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
   }
 });
 
-// --- Webhook Architecture Routes ---
-app.get('/api/webhooks/status', (_req: Request, res: Response) => {
-  res.json({
-    secretConfigured: Boolean(process.env.WEBHOOK_SECRET?.trim()),
-    recentCount: webhookLogs.length,
-    endpointPath: '/api/webhooks/incoming',
-    events: webhookLogs.slice(0, 10),
-  });
+// --- Webhook Architecture Routes (fail-closed without WEBHOOK_SECRET) ---
+app.get('/api/webhooks/status', (req: Request, res: Response) => {
+  const result = handleWebhookStatus(req.headers, (bearer) => activeSessions.has(bearer));
+  res.status(result.status).json(result.body);
 });
 
 app.post('/api/webhooks/incoming', (req: Request, res: Response) => {
-  const configuredSecret = process.env.WEBHOOK_SECRET?.trim();
-  const providedHeader = String(req.headers['x-webhook-token'] || '');
-  let verified = false;
-
-  if (configuredSecret) {
-    const a = Buffer.from(configuredSecret);
-    const b = Buffer.from(providedHeader);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-      res.status(401).json({ error: 'Token de webhook inválido.' });
-      return;
-    }
-    verified = true;
-  }
-
-  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-  const channel = String(body.channel || 'webhook').slice(0, 40);
-  const summary = String(body.event || body.message || 'Evento recibido').slice(0, 160);
-
-  const entry: WebhookLog = {
-    id: crypto.randomUUID(),
-    channel,
-    receivedAt: new Date().toISOString(),
-    verified,
-    summary,
-  };
-  webhookLogs.unshift(entry);
-  if (webhookLogs.length > 50) webhookLogs.pop();
-
-  res.status(200).json({
-    accepted: true,
-    id: entry.id,
-    verified,
-    note: configuredSecret
-      ? 'Evento verificado con WEBHOOK_SECRET y registrado en memoria del servidor.'
-      : 'Evento recibido en modo arquitectura (configura WEBHOOK_SECRET en el entorno para exigir verificación).',
-  });
+  const result = handleWebhookIncoming(req.body, req.headers);
+  res.status(result.status).json(result.body);
 });
 
 // --- Security Lock & Admin Session Routes (Optional Workspace Lock) ---
@@ -201,9 +137,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   const envPass = getEnvPasscode();
   let ok = false;
   if (envPass) {
-    const a = Buffer.from(envPass);
-    const b = Buffer.from(password);
-    ok = a.length === b.length && crypto.timingSafeEqual(a, b);
+    ok = timingSafeEqualStr(envPass, password);
   } else if (claimedAdminHash) {
     ok = verifyPassword(password, claimedAdminHash);
   } else {

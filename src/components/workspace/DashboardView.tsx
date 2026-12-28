@@ -57,16 +57,38 @@ export function DashboardView({
 
   const activeIntegrations = INTEGRATIONS_LIST.filter((i) => i.status === 'conectada').length;
   const recentAudit = state.auditLogs.filter((a) => a.businessId === bid).slice(0, 6);
+  const geminiStatus =
+    aiStatus.geminiStatus ||
+    (aiStatus.geminiConfigured ? 'configurado_sin_verificar' : 'no_configurado');
+  const geminiStatusText =
+    geminiStatus === 'disponible'
+      ? 'Gemini verificado en servidor'
+      : geminiStatus === 'fallo_reciente'
+        ? 'Gemini con fallo reciente (usando Motor Local)'
+        : geminiStatus === 'configurado_sin_verificar'
+          ? 'Gemini configurado (sin verificar aún)'
+          : 'Motor Local gratuito activo';
+
   const activeEngineText =
     business.aiProvider === 'gemini'
-      ? aiStatus.geminiConfigured
-        ? 'Gemini activo en servidor'
-        : 'Gemini requiere clave en servidor'
+      ? geminiStatus === 'no_configurado'
+        ? 'Gemini sin clave (usando Motor Local)'
+        : geminiStatusText
       : business.aiProvider === 'local'
-        ? 'Motor Local activo'
-        : aiStatus.geminiConfigured
-          ? 'Automático (Gemini activo)'
-          : 'Automático (Motor Local activo)';
+        ? 'Motor Local gratuito activo'
+        : business.aiProvider === 'ollama'
+          ? aiStatus.ollamaConfigured
+            ? 'Ollama configurado en servidor'
+            : 'Ollama pendiente de configuración'
+          : business.aiProvider === 'koboldcpp'
+            ? aiStatus.koboldConfigured
+              ? 'KoboldCpp configurado en servidor'
+              : 'KoboldCpp pendiente de configuración'
+            : business.aiProvider === 'custom'
+              ? aiStatus.customConfigured
+                ? 'API compatible configurada'
+                : 'API compatible pendiente'
+              : `Automático · ${geminiStatusText}`;
 
   const kpis = [
     { label: 'Clientes nuevos', value: String(contacts.length), meta: 'Total registrados en CRM' },

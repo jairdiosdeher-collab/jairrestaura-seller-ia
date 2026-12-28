@@ -6,6 +6,8 @@ interface WebhookStatusResponse {
   secretConfigured: boolean;
   recentCount: number;
   endpointPath: string;
+  persistent?: boolean;
+  authorized?: boolean;
   events: Array<{
     id: string;
     channel: string;
@@ -18,15 +20,24 @@ interface WebhookStatusResponse {
 export function IntegrationsView() {
   const [filter, setFilter] = useState<'todas' | 'conectada' | 'requiere_configuracion' | 'en_desarrollo'>('todas');
   const [whStatus, setWhStatus] = useState<WebhookStatusResponse | null>(null);
+  const [testToken, setTestToken] = useState('');
   const [copied, setCopied] = useState(false);
   const [testNotice, setTestNotice] = useState<string | null>(null);
 
   const webhookUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/api/webhooks/incoming`;
 
-  async function loadWebhookStatus() {
+  async function loadWebhookStatus(tokenOverride?: string) {
+    const token = (tokenOverride ?? testToken).trim();
     try {
-      const res = await fetch('/api/webhooks/status');
-      if (res.ok) setWhStatus((await res.json()) as WebhookStatusResponse);
+      const res = await fetch('/api/webhooks/status', {
+        headers: token ? { 'x-webhook-token': token } : {},
+      });
+      if (res.ok) {
+        setWhStatus((await res.json()) as WebhookStatusResponse);
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setTestNotice(err.error || `No autorizado (${res.status}).`);
+      }
     } catch {
       setWhStatus(null);
     }
@@ -38,15 +49,19 @@ export function IntegrationsView() {
 
   async function sendWebhookCheck() {
     setTestNotice(null);
+    const token = testToken.trim();
     try {
       const res = await fetch('/api/webhooks/incoming', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ channel: 'prueba-interna', event: 'Verificación de endpoint' }),
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { 'x-webhook-token': token } : {}),
+        },
+        body: JSON.stringify({ channel: 'prueba-interna', eventType: 'verificacion_endpoint' }),
       });
       const data = (await res.json()) as { note?: string; error?: string };
-      setTestNotice(res.ok ? data.note || 'Webhook recibido.' : data.error || 'No se pudo probar.');
-      await loadWebhookStatus();
+      setTestNotice(res.ok ? data.note || 'Webhook recibido.' : data.error || `Rechazado (${res.status}).`);
+      await loadWebhookStatus(token);
     } catch {
       setTestNotice('No fue posible contactar el servidor en este momento.');
     }
@@ -118,16 +133,28 @@ export function IntegrationsView() {
               <p className="mt-2 text-xs text-muted-ink">
                 Verificación por WEBHOOK_SECRET:{' '}
                 <span className="font-medium text-ink">
-                  {whStatus.secretConfigured ? 'Exigida en servidor' : 'Opcional (no configurada)'}
+                  {whStatus.secretConfigured
+                    ? 'Exigida en servidor (bloquea envíos sin token válido)'
+                    : 'No configurada — endpoint bloqueado (HTTP 503) por seguridad'}
                 </span>{' '}
-                · Eventos registrados en sesión: {whStatus.recentCount}
+                · Almacenamiento temporal en memoria (sin persistencia).
+                {whStatus.authorized ? ` Eventos visibles: ${whStatus.recentCount}.` : ''}
               </p>
             )}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                value={testToken}
+                onChange={(e) => setTestToken(e.target.value)}
+                placeholder="Token x-webhook-token (solo para probar, no se guarda)"
+                className="w-full max-w-xs rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-xs text-ink outline-none"
+              />
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={loadWebhookStatus}
+              onClick={() => loadWebhookStatus()}
               className="rounded-lg border border-hairline bg-canvas p-2 text-secondary hover:bg-subtle cursor-pointer"
               aria-label="Actualizar estado"
             >

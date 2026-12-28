@@ -247,17 +247,20 @@ export const INTEGRATIONS_LIST: IntegrationItem[] = [
     id: 'int-webhook',
     name: 'Webhooks (API entrante)',
     category: 'Automatización',
-    status: 'conectada',
-    description: 'Endpoint seguro POST /api/webhooks/incoming activo en este servidor para recibir eventos externos.',
-    setupNote: 'Opcional: define WEBHOOK_SECRET en las variables del servidor para exigir token x-webhook-token.',
+    status: 'requiere_configuracion',
+    description:
+      'Endpoint POST /api/webhooks/incoming preparado para Express y Vercel Functions. Rechaza solicitudes sin WEBHOOK_SECRET válido y guarda solo metadatos temporales en memoria.',
+    setupNote:
+      'Obligatorio: define WEBHOOK_SECRET en las variables del servidor y envía el encabezado x-webhook-token. Aún no persiste eventos en base de datos externa.',
   },
   {
     id: 'int-webform',
-    name: 'Formulario web comercial',
+    name: 'Formulario web comercial (local)',
     category: 'Captación',
     status: 'conectada',
-    description: 'El formulario de contacto de la página principal guarda prospectos con consentimiento directo en tu CRM local.',
-    setupNote: 'Activo de inmediato sin claves externas.',
+    description:
+      'Guarda el registro con consentimiento únicamente en el CRM local (IndexedDB) de este navegador; no envía datos ni correos a un servidor externo.',
+    setupNote: 'Activo de forma local sin claves externas.',
   },
   {
     id: 'int-whatsapp',

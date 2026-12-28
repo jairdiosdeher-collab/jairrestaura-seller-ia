@@ -68,14 +68,102 @@ function isValidEnvHttpUrl(raw?: string): string | null {
   }
 }
 
+const GEMINI_TIMEOUT_MS = 8000;
+const EXTERNAL_AI_TIMEOUT_MS = 8000;
+
+interface GeminiRuntimeHealth {
+  status: 'disponible' | 'fallo_reciente';
+  at: string;
+}
+
+let lastGeminiHealth: GeminiRuntimeHealth | null = null;
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} excedió el tiempo de espera (${Math.round(timeoutMs / 1000)} s).`));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function sanitizeChatPayload(raw: unknown): SellerChatRequest | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const body = raw as Partial<SellerChatRequest>;
+  if (typeof body.userMessage !== 'string' || !body.userMessage.trim()) return null;
+
+  const allowedProviders = new Set<AIProvider>([
+    'auto',
+    'gemini',
+    'local',
+    'ollama',
+    'koboldcpp',
+    'custom',
+  ]);
+  const provider: AIProvider = allowedProviders.has(body.provider as AIProvider)
+    ? (body.provider as AIProvider)
+    : 'auto';
+
+  return {
+    provider,
+    userMessage: body.userMessage.trim().slice(0, 2000),
+    history: Array.isArray(body.history)
+      ? body.history
+          .slice(-12)
+          .filter(
+            (m): m is HistorySnippet =>
+              Boolean(m) &&
+              typeof m === 'object' &&
+              typeof m.text === 'string' &&
+              ['cliente', 'seller', 'humano', 'sistema'].includes(String(m.sender)),
+          )
+          .map((m) => ({
+            sender: m.sender,
+            text: m.text.slice(0, 1500),
+          }))
+      : [],
+    business: {
+      name: String(body.business?.name || 'JAIRRESTAURA SELLER IA').slice(0, 120),
+      director: String(body.business?.director || 'Pastor Psicólogo Jair Hernández').slice(0, 120),
+      sector: String(body.business?.sector || 'Servicios y Automatización Comercial').slice(0, 120),
+      currency: String(body.business?.currency || 'COP').slice(0, 10),
+      toneGuidelines: String(body.business?.toneGuidelines || '').slice(0, 600),
+      objectionGuidelines: String(body.business?.objectionGuidelines || '').slice(0, 600),
+      welcomeMessage: String(body.business?.welcomeMessage || '').slice(0, 400),
+    },
+    catalog: Array.isArray(body.catalog) ? body.catalog.slice(0, 50) : [],
+    faqs: Array.isArray(body.faqs) ? body.faqs.slice(0, 40) : [],
+    contactName: typeof body.contactName === 'string' ? body.contactName.slice(0, 80) : undefined,
+    contactAuthorized: Boolean(body.contactAuthorized),
+    ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, 120) : undefined,
+  };
+}
+
 export function getAIStatus(): AIStatusResponse {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const geminiConfigured = Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY');
   const ollamaUrl = isValidEnvHttpUrl(process.env.OLLAMA_BASE_URL);
   const koboldUrl = isValidEnvHttpUrl(process.env.KOBOLDCPP_BASE_URL);
   const customUrl = isValidEnvHttpUrl(process.env.CUSTOM_AI_BASE_URL);
 
+  const geminiStatus: AIStatusResponse['geminiStatus'] = !geminiConfigured
+    ? 'no_configurado'
+    : lastGeminiHealth
+      ? lastGeminiHealth.status
+      : 'configurado_sin_verificar';
+
   return {
-    geminiConfigured: Boolean(geminiKey && geminiKey !== 'MY_GEMINI_API_KEY'),
+    geminiConfigured,
+    geminiStatus,
     localReady: true,
     ollamaConfigured: Boolean(ollamaUrl),
     ollamaModel: ollamaUrl ? (process.env.OLLAMA_MODEL?.trim() || 'llama3.2') : null,
@@ -219,20 +307,24 @@ async function runGeminiEngine(req: SellerChatRequest): Promise<SellerAIReply> {
 
 Analiza la intención del mensaje actual desde cero y responde siguiendo estrictamente el catálogo oficial, el flujo consultivo y las reglas de veracidad e identidad.`;
 
-  const interaction = await ai.interactions.create({
-    model: 'gemini-helium',
-    input: prompt,
-    system_instruction: buildSystemInstruction(req),
-    store: false,
-    generation_config: {
-      thinking_level: 'low',
-    },
-    response_format: {
-      type: 'text',
-      mime_type: 'application/json',
-      schema: REPLY_JSON_SCHEMA as unknown as Record<string, unknown>,
-    },
-  });
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: buildSystemInstruction(req),
+      store: false,
+      generation_config: {
+        thinking_level: 'low',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: REPLY_JSON_SCHEMA as unknown as Record<string, unknown>,
+      },
+    }),
+    GEMINI_TIMEOUT_MS,
+    'Gemini',
+  );
 
   const raw = interaction.output_text?.trim();
   if (!raw) {
@@ -294,6 +386,7 @@ async function runOllamaEngine(req: SellerChatRequest): Promise<SellerAIReply> {
   const res = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(EXTERNAL_AI_TIMEOUT_MS),
     body: JSON.stringify({
       model,
       stream: false,
@@ -328,6 +421,7 @@ async function runKoboldEngine(req: SellerChatRequest): Promise<SellerAIReply> {
   const res = await fetch(`${baseUrl}/api/v1/generate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(EXTERNAL_AI_TIMEOUT_MS),
     body: JSON.stringify({ prompt, max_length: 280 }),
   });
   if (!res.ok) {
@@ -355,6 +449,7 @@ async function runCustomOpenAICompatibleEngine(req: SellerChatRequest): Promise<
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
+    signal: AbortSignal.timeout(EXTERNAL_AI_TIMEOUT_MS),
     body: JSON.stringify({
       model,
       messages: [
@@ -400,8 +495,11 @@ export async function generateSellerReply(req: SellerChatRequest): Promise<Selle
 
   if (req.provider === 'gemini') {
     try {
-      return await runGeminiEngine(req);
+      const res = await runGeminiEngine(req);
+      lastGeminiHealth = { status: 'disponible', at: new Date().toISOString() };
+      return res;
     } catch (err) {
+      lastGeminiHealth = { status: 'fallo_reciente', at: new Date().toISOString() };
       const reason = err instanceof Error ? err.message : 'Error inesperado al consultar Gemini.';
       const localRes = runLocalKnowledgeEngine(req);
       return {
@@ -414,8 +512,11 @@ export async function generateSellerReply(req: SellerChatRequest): Promise<Selle
   // 'auto': prefer server-side Gemini when available; fall back honestly to Local KB on absence or failure
   if (status.geminiConfigured) {
     try {
-      return await runGeminiEngine(req);
+      const res = await runGeminiEngine(req);
+      lastGeminiHealth = { status: 'disponible', at: new Date().toISOString() };
+      return res;
     } catch (err) {
+      lastGeminiHealth = { status: 'fallo_reciente', at: new Date().toISOString() };
       const reason = err instanceof Error ? err.message : 'Error inesperado al consultar Gemini.';
       const localRes = runLocalKnowledgeEngine(req);
       return {

@@ -353,6 +353,13 @@ export function InboxView({
                 </div>
               </div>
 
+              {active.status === 'humana' && (
+                <div className="border-b border-amber-200 bg-amber-50 px-5 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                  Atención humana marcada localmente en esta bandeja. Aún no se envían
+                  notificaciones externas por correo ni WhatsApp.
+                </div>
+              )}
+
               <div className="flex-1 space-y-4 overflow-y-auto bg-canvas/50 p-5 max-h-[420px]">
                 {active.messages.map((m) => {
                   const isCustomer = m.sender === 'cliente';

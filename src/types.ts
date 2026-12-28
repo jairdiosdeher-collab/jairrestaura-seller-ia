@@ -231,6 +231,7 @@ export interface WorkspaceState {
 
 export interface AIStatusResponse {
   geminiConfigured: boolean;
+  geminiStatus?: 'no_configurado' | 'configurado_sin_verificar' | 'disponible' | 'fallo_reciente';
   localReady: boolean;
   ollamaConfigured: boolean;
   ollamaModel: string | null;

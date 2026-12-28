@@ -28,6 +28,7 @@ interface AuthStatus {
   configured: boolean;
   authenticated: boolean;
   activeSessionsCount: number;
+  serverlessMode?: boolean;
 }
 
 export function SettingsView({
@@ -129,45 +130,72 @@ export function SettingsView({
     reader.readAsText(file);
   }
 
-  const aiOptions: Array<{ id: AIProvider; ready: boolean; detail: string }> = [
+  const geminiStatus =
+    aiStatus.geminiStatus ||
+    (aiStatus.geminiConfigured ? 'configurado_sin_verificar' : 'no_configurado');
+
+  const aiOptions: Array<{ id: AIProvider; statusLabel: string; ready: boolean; detail: string }> = [
     {
       id: 'auto',
+      statusLabel: 'Listo',
       ready: true,
-      detail: aiStatus.geminiConfigured
-        ? 'Usa Gemini en el servidor y cae a Motor Local si no hay conexión.'
-        : 'Actualmente usa Motor Local gratuito porque Gemini no tiene clave activa en servidor.',
+      detail:
+        geminiStatus === 'disponible'
+          ? 'Usa Gemini (verificado en esta sesión) con respaldo automático al Motor Local.'
+          : geminiStatus === 'fallo_reciente'
+            ? 'Gemini falló en el último intento; usa el Motor Local gratuito automáticamente.'
+            : geminiStatus === 'configurado_sin_verificar'
+              ? 'GEMINI_API_KEY detectada (sin prueba reciente confirmada). Si falla o demora, responde el Motor Local.'
+              : 'Usa el Motor Local gratuito (GEMINI_API_KEY no configurada en el servidor).',
     },
     {
       id: 'gemini',
-      ready: aiStatus.geminiConfigured,
-      detail: aiStatus.geminiConfigured
-        ? 'Disponible en el servidor sin exponer credenciales en el navegador.'
-        : 'Requiere configurar la variable de servidor antes de seleccionarse directamente.',
+      statusLabel:
+        geminiStatus === 'disponible'
+          ? 'Verificado'
+          : geminiStatus === 'fallo_reciente'
+            ? 'Fallo reciente'
+            : geminiStatus === 'configurado_sin_verificar'
+              ? 'Sin verificar'
+              : 'Pendiente',
+      ready: geminiStatus === 'disponible',
+      detail:
+        geminiStatus === 'disponible'
+          ? 'Verificado con una respuesta real del servidor sin exponer credenciales en el navegador.'
+          : geminiStatus === 'fallo_reciente'
+            ? 'La última llamada falló o excedió el tiempo de espera; las consultas caen al Motor Local.'
+            : geminiStatus === 'configurado_sin_verificar'
+              ? 'Variable GEMINI_API_KEY presente en servidor, aún sin prueba exitosa registrada.'
+              : 'Requiere configurar GEMINI_API_KEY en el servidor (opcional).',
     },
     {
       id: 'local',
+      statusLabel: 'Listo',
       ready: true,
-      detail: 'Gratuito, sin conexión externa y basado en tu catálogo y preguntas frecuentes.',
+      detail: 'Gratuito, sin claves ni conexión externa y basado en tu catálogo y preguntas frecuentes.',
     },
     {
       id: 'ollama',
+      statusLabel: aiStatus.ollamaConfigured ? 'Configurado' : 'Pendiente',
       ready: aiStatus.ollamaConfigured,
       detail: aiStatus.ollamaConfigured
-        ? `Conectado a servidor Ollama (${aiStatus.ollamaModel}).`
+        ? `Variable configurada para Ollama (${aiStatus.ollamaModel}).`
         : 'Configurable desde el entorno del servidor con OLLAMA_BASE_URL.',
     },
     {
       id: 'koboldcpp',
+      statusLabel: aiStatus.koboldConfigured ? 'Configurado' : 'Pendiente',
       ready: aiStatus.koboldConfigured,
       detail: aiStatus.koboldConfigured
-        ? 'Conectado a servidor KoboldCpp.'
+        ? 'Variable configurada para KoboldCpp.'
         : 'Configurable desde el entorno del servidor con KOBOLDCPP_BASE_URL.',
     },
     {
       id: 'custom',
+      statusLabel: aiStatus.customConfigured ? 'Configurado' : 'Pendiente',
       ready: aiStatus.customConfigured,
       detail: aiStatus.customConfigured
-        ? 'API compatible configurada en el servidor.'
+        ? 'Variables de API compatible configuradas en servidor.'
         : 'Configurable desde el entorno con CUSTOM_AI_BASE_URL y CUSTOM_AI_API_KEY.',
     },
   ];
@@ -222,7 +250,7 @@ export function SettingsView({
                         : 'text-muted-ink'
                     }`}
                   >
-                    {opt.ready ? 'Listo' : 'Pendiente'}
+                    {opt.statusLabel}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-secondary">{opt.detail}</p>
@@ -443,7 +471,13 @@ export function SettingsView({
             </div>
           )}
 
-          {authStatus?.authenticated ? (
+          {authStatus?.serverlessMode ? (
+            <p className="rounded-lg bg-subtle px-3 py-2 text-xs text-secondary">
+              Modo serverless detectado (Vercel): las sesiones administrativas en memoria no son
+              persistentes entre ejecuciones. La protección de webhooks se gestiona mediante la
+              variable de entorno WEBHOOK_SECRET.
+            </p>
+          ) : authStatus?.authenticated ? (
             <button
               type="button"
               onClick={handleLogoutAdmin}

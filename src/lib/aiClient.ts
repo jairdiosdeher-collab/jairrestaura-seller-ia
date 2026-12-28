@@ -9,19 +9,24 @@ import type {
 } from '../types';
 
 export async function fetchAIStatus(): Promise<AIStatusResponse> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const res = await fetch('/api/ai/status');
+    const res = await fetch('/api/ai/status', { signal: controller.signal });
     if (!res.ok) throw new Error('status error');
     return (await res.json()) as AIStatusResponse;
   } catch {
     return {
       geminiConfigured: false,
+      geminiStatus: 'no_configurado',
       localReady: true,
       ollamaConfigured: false,
       ollamaModel: null,
       koboldConfigured: false,
       customConfigured: false,
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -74,7 +79,7 @@ function localBrowserFallback(
     ...result,
     warning: reason
       ? `Usando Motor Local en el navegador (base de conocimientos oficial): ${reason}`
-      : 'Usando Motor Local en el navegador (base de conocimientos oficial): el servidor no respondió.',
+      : 'Usando Motor Local en el navegador (base de conocimientos oficial): el servidor /api no respondió o no está disponible.',
   };
 }
 
@@ -89,10 +94,14 @@ export async function askSellerAI(params: {
 }): Promise<SellerAIReply> {
   const { business, products, faqs, history, userMessage, contactName, contactAuthorized } = params;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+
   try {
     const res = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         provider: business.aiProvider,
         userMessage,
@@ -146,8 +155,10 @@ export async function askSellerAI(params: {
     ) {
       throw err;
     }
-    const reason =
-      business.aiProvider === 'gemini' && err instanceof Error
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const reason = isTimeout
+      ? 'el servidor tardó demasiado en responder (tiempo de espera agotado).'
+      : business.aiProvider === 'gemini' && err instanceof Error
         ? `Gemini falló (${err.message}).`
         : undefined;
     return localBrowserFallback(
@@ -160,5 +171,7 @@ export async function askSellerAI(params: {
       contactAuthorized,
       reason,
     );
+  } finally {
+    clearTimeout(timer);
   }
 }

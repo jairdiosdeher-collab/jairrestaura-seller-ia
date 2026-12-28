@@ -48,7 +48,7 @@ const LANDING_FAQS = [
   },
   {
     q: '¿WhatsApp, Instagram y Messenger ya se conectan solos?',
-    a: 'No simulamos conexiones inexistentes. La arquitectura y el webhook seguro (/api/webhooks/incoming) están preparados, pero cada canal externo aparece claramente como "Requiere configuración" o "En desarrollo" hasta que vincules tus credenciales oficiales de Meta o proveedores externos.',
+    a: 'No simulamos conexiones inexistentes. El endpoint /api/webhooks/incoming está preparado para Express y Vercel Functions, exige WEBHOOK_SECRET para aceptar eventos y cada canal externo aparece claramente como "Requiere configuración" o "En desarrollo" hasta vincular credenciales oficiales de Meta o proveedores externos.',
   },
   {
     q: '¿Cómo se protege la privacidad y el consentimiento de mis clientes?',
@@ -118,6 +118,7 @@ export function LandingPage({
         history: nextHistory,
         userMessage: clean,
         contactName: 'Visitante',
+        contactAuthorized: false,
       });
       setDemoWarning(res.warning ?? null);
       setDemoMessages((prev) => [
@@ -129,6 +130,7 @@ export function LandingPage({
           timestamp: new Date().toISOString(),
           engineUsed: res.engineUsed,
           intent: res.intent,
+          secondaryIntents: res.secondaryIntents,
           requiresHuman: res.requiresHuman,
         },
       ]);
@@ -290,9 +292,9 @@ export function LandingPage({
               </div>
 
               <div className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-ink">
-                <span>Atención 24/7</span>
+                <span>Asistente en línea</span>
                 <span aria-hidden="true">·</span>
-                <span>CRM y catálogo integrados</span>
+                <span>CRM y catálogo locales</span>
                 <span aria-hidden="true">·</span>
                 <span>Inicio gratuito en navegador</span>
               </div>
@@ -313,16 +315,16 @@ export function LandingPage({
           {/* 4-column summary strip below split hero */}
           <div className="mt-12 grid grid-cols-2 gap-6 border-t border-hairline pt-8 lg:grid-cols-4">
             <div>
-              <div className="font-mono text-2xl font-semibold tabular-nums text-ink">24/7</div>
-              <div className="mt-1 text-sm text-secondary">Asistencia continua con SELLER JAIR</div>
+              <div className="font-mono text-2xl font-semibold tabular-nums text-ink">En línea</div>
+              <div className="mt-1 text-sm text-secondary">Demo web; canales externos requieren API</div>
             </div>
             <div>
               <div className="font-mono text-2xl font-semibold tabular-nums text-ink">9 módulos</div>
-              <div className="mt-1 text-sm text-secondary">CRM, catálogo, campañas y analítica</div>
+              <div className="mt-1 text-sm text-secondary">CRM, catálogo y analítica local</div>
             </div>
             <div>
               <div className="font-mono text-2xl font-semibold tabular-nums text-ink">6 niveles</div>
-              <div className="mt-1 text-sm text-secondary">Crecimiento comercial verificable</div>
+              <div className="mt-1 text-sm text-secondary">Basados en tus registros locales</div>
             </div>
             <div>
               <div className="font-mono text-2xl font-semibold tabular-nums text-ink">0 USD</div>
@@ -410,7 +412,15 @@ export function LandingPage({
                               <>
                                 <span aria-hidden="true">·</span>
                                 <span>
-                                  {msg.engineUsed === 'gemini' ? 'Motor Gemini' : 'Motor Local'}
+                                  {msg.engineUsed === 'gemini'
+                                    ? 'Motor Gemini'
+                                    : msg.engineUsed === 'ollama'
+                                      ? 'Motor Ollama'
+                                      : msg.engineUsed === 'koboldcpp'
+                                        ? 'Motor KoboldCpp'
+                                        : msg.engineUsed === 'custom'
+                                          ? 'API compatible'
+                                          : 'Motor Local'}
                                 </span>
                               </>
                             )}
@@ -603,14 +613,14 @@ export function LandingPage({
 
             <div className="rounded-xl border border-hairline bg-surface p-6">
               <div className="text-xs font-medium text-[#0F4C81] dark:text-blue-400">
-                04. Seguimiento automático
+                04. Cola de seguimiento
               </div>
               <h3 className="mt-2 font-display text-lg font-semibold text-ink">
                 Recuperación ordenada de oportunidades
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-secondary">
-                Cola de recordatorios para quienes preguntaron y no compraron o dejaron un pedido
-                pendiente.
+                Recordatorios y borradores locales con enlace manual wa.me. El envío automático
+                externo requiere conectar APIs oficiales.
               </p>
             </div>
 
@@ -631,15 +641,15 @@ export function LandingPage({
               <div className="flex flex-col justify-between gap-6 md:flex-row md:items-center">
                 <div className="max-w-2xl">
                   <div className="text-xs font-medium text-[#0F4C81] dark:text-blue-400">
-                    06. Automatizaciones, campañas y analítica verificable
+                    06. Reglas locales, borradores y analítica
                   </div>
                   <h3 className="mt-2 font-display text-xl font-semibold text-ink">
-                    Reglas configurables de cuándo y cómo actuar, con informes reales
+                    Reglas configurables en tu espacio local, con informes sobre tus registros
                   </h3>
                   <p className="mt-2 text-sm leading-relaxed text-secondary">
-                    Crea reglas del tipo «Cuando alguien pregunta por un producto → SELLER presenta
-                    información», segmenta campañas respetando el consentimiento y consulta tu
-                    actividad diaria, semanal o mensual.
+                    Crea reglas internas del tipo «Cuando alguien pregunta por un producto → SELLER
+                    presenta información», arma borradores segmentados respetando el consentimiento
+                    y consulta tu actividad diaria, semanal o mensual local.
                   </p>
                 </div>
                 <button
@@ -673,12 +683,12 @@ export function LandingPage({
                 </thead>
                 <tbody className="divide-y divide-hairline bg-surface">
                   {[
-                    ['Primer contacto', 'Depende de disponibilidad del dueño', 'Respuesta inmediata 24/7 con información oficial'],
-                    ['Registro de interesados', 'Notas sueltas o chats perdidos', 'CRM organizado con origen, estado y consentimiento'],
-                    ['Seguimiento comercial', 'Se olvida por falta de tiempo', 'Cola de recordatorios y recuperación programada'],
+                    ['Primer contacto', 'Depende de disponibilidad del dueño', 'Respuesta asistida en línea (canales externos 24/7 requieren API)'],
+                    ['Registro de interesados', 'Notas sueltas o chats perdidos', 'CRM local organizado con origen, estado y consentimiento'],
+                    ['Seguimiento comercial', 'Se olvida por falta de tiempo', 'Cola local de recordatorios y borradores (envío manual o API futura)'],
                     ['Control de precios', 'Riesgo de errores al copiar y pegar', 'Consulta directa al catálogo comercial actualizado'],
-                    ['Intervención humana', 'El dueño debe leer todo por igual', 'Escalado claro cuando un cliente requiere persona real'],
-                    ['Informes de gestión', 'Sin cifras consolidadas', 'Analítica e historial verificable exportable a CSV/JSON'],
+                    ['Intervención humana', 'El dueño debe leer todo por igual', 'Marca el chat como Atención humana en bandeja (sin alertas externas aún)'],
+                    ['Informes de gestión', 'Sin cifras consolidadas', 'Indicadores locales sobre datos ingresados, exportables a CSV/JSON'],
                   ].map(([area, before, after]) => (
                     <tr key={area}>
                       <td className="px-5 py-4 font-medium text-ink">{area}</td>
@@ -755,7 +765,7 @@ export function LandingPage({
                 { title: 'Profesionales', desc: 'Psicólogos, consultores y coaches que organizan agendas y diagnósticos.' },
                 { title: 'Iglesias', desc: 'Informa horarios, eventos, consejerías y canales de contacto con respeto.' },
                 { title: 'Pequeñas empresas', desc: 'Centraliza leads de varios canales y da seguimiento al equipo comercial.' },
-                { title: 'Negocios digitales', desc: 'Presenta cursos, mentorías y productos con precios claros 24/7.' },
+                { title: 'Negocios digitales', desc: 'Presenta cursos, mentorías y productos con precios claros en línea.' },
               ].map((u) => (
                 <div key={u.title} className="border-t border-hairline pt-4">
                   <h3 className="font-display text-base font-semibold text-ink">{u.title}</h3>
@@ -771,7 +781,7 @@ export function LandingPage({
           <div className="max-w-2xl">
             <p className="text-xs font-medium text-muted-ink">Sistema de crecimiento</p>
             <h2 className="text-balance mt-2 font-display text-3xl font-bold tracking-tight text-ink">
-              Seis niveles desbloqueados únicamente por resultados verificables
+              Seis niveles basados en los registros reales que ingreses localmente
             </h2>
           </div>
 
