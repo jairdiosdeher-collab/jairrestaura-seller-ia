@@ -1,4 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
+import { runConversationalLocalEngine } from '../src/lib/localSellerEngine.ts';
 import type { AIProvider, AIStatusResponse, SellerAIReply } from '../src/types.ts';
 
 interface CatalogSnippet {
@@ -81,14 +82,6 @@ export function getAIStatus(): AIStatusResponse {
   };
 }
 
-function normalize(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim();
-}
-
 function extractContactData(text: string) {
   const emailMatch = text.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
   const phoneMatch = text.match(/(?:\+?\d[\d\s\-()]{6,16}\d)/);
@@ -101,196 +94,7 @@ function extractContactData(text: string) {
 }
 
 export function runLocalKnowledgeEngine(req: SellerChatRequest): SellerAIReply {
-  const q = normalize(req.userMessage);
-  const words = q.split(/\s+/).filter((w) => w.length > 2);
-  const extracted = extractContactData(req.userMessage);
-
-  // Match catalog strictly from real records
-  const scoredProducts = req.catalog
-    .map((p) => {
-      const hay = normalize(`${p.name} ${p.category} ${p.description} ${p.type}`);
-      let score = 0;
-      for (const w of words) {
-        if (hay.includes(w)) score += normalize(p.name).includes(w) ? 3 : 1;
-      }
-      if (q.includes(normalize(p.name))) score += 5;
-      return { product: p, score };
-    })
-    .filter((item) => item.score > 0)
-    .sort((a, b) => b.score - a.score);
-
-  const matchedProducts = scoredProducts.slice(0, 3).map((x) => x.product);
-
-  // Match FAQs
-  const scoredFaqs = req.faqs
-    .map((f) => {
-      const hay = normalize(`${f.question} ${f.answer} ${f.category}`);
-      let score = 0;
-      for (const w of words) {
-        if (hay.includes(w)) score += normalize(f.question).includes(w) ? 3 : 1;
-      }
-      return { faq: f, score };
-    })
-    .filter((item) => item.score >= 2)
-    .sort((a, b) => b.score - a.score);
-
-  const wantsHuman =
-    /(humano|persona real|asesor|hablar con alguien|llamar|jair|director|queja|reclamo|urgente|soporte humano)/.test(q);
-  const isGreeting = /^(hola|buenos dias|buenas tardes|buenas noches|buenas|saludos|que tal|hey)\b/.test(q) && words.length <= 5;
-  const asksPrice = /(precio|cuesta|costo|valor|tarifa|cuanto|vale|promocion|descuento|plan|pagar|pago)/.test(q);
-  const showsBuyIntent = /(comprar|adquirir|quiero|me interesa|inscribir|reservar|agendar|contratar|lo llevo|empezar|listo para)/.test(q);
-  const hasObjection = /(caro|costoso|no tengo|pensarlo|despues|mas tarde|duda|confianza|no se|garantia|tiempo)/.test(q);
-  const asksCatalog = /(catalogo|productos|servicios|que ofrecen|que tienen|que venden|opciones|lista)/.test(q);
-  const greetingName = req.contactName && req.contactName !== 'Visitante' ? `, ${req.contactName}` : '';
-
-  if (wantsHuman) {
-    return {
-      reply: `Con mucho gusto${greetingName}. He marcado esta conversación para atención humana prioritaria con el equipo de ${req.business.name}. Mientras te conectamos, si deseas puedes dejarme tu nombre, teléfono o correo autorizado y el motivo exacto de tu consulta para que puedan ayudarte más rápido.`,
-      engineUsed: 'local',
-      intent: 'solicitud_humano',
-      matchedProductIds: matchedProducts.map((p) => p.id),
-      shouldCaptureLead: true,
-      suggestedFollowUpReason: 'Atención humana solicitada por el cliente',
-      requiresHuman: true,
-      ...extracted,
-    };
-  }
-
-  if (extracted.detectedEmail || extracted.detectedPhone) {
-    return {
-      reply: `Gracias por compartir tus datos${extracted.detectedName ? `, ${extracted.detectedName}` : greetingName}. Solo los utilizaremos con tu autorización para dar seguimiento a tu solicitud en ${req.business.name}. ¿Qué producto, servicio o información específica te gustaría revisar ahora?`,
-      engineUsed: 'local',
-      intent: 'datos_contacto',
-      matchedProductIds: matchedProducts.map((p) => p.id),
-      shouldCaptureLead: true,
-      suggestedFollowUpReason: 'Cliente compartió datos de contacto',
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  if (scoredFaqs.length > 0 && !showsBuyIntent && !asksPrice) {
-    const topFaq = scoredFaqs[0].faq;
-    return {
-      reply: `${topFaq.answer}\n\n¿Te gustaría que revisemos alguna opción de nuestro catálogo o prefieres que un asesor te acompañe?`,
-      engineUsed: 'local',
-      intent: 'pregunta_frecuente',
-      matchedProductIds: matchedProducts.map((p) => p.id),
-      shouldCaptureLead: false,
-      suggestedFollowUpReason: null,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  if (matchedProducts.length > 0) {
-    const lines = matchedProducts.map((p) => {
-      const disp = !p.available
-        ? 'No disponible por el momento'
-        : p.stock === null
-          ? 'Disponible'
-          : p.stock > 0
-            ? `Disponible (${p.stock} en existencia)`
-            : 'Agotado actualmente';
-      const promo = p.promotion ? ` · Promoción: ${p.promotion}` : '';
-      const link = p.purchaseUrl ? `\n   Enlace oficial: ${p.purchaseUrl}` : '';
-      return `• ${p.name} (${p.type === 'servicio' ? 'Servicio' : 'Producto'}): ${p.price.toLocaleString('es-CO')} ${p.currency} — ${disp}${promo}\n   ${p.description}${link}`;
-    });
-
-    const intent: SellerAIReply['intent'] = showsBuyIntent
-      ? 'interes_compra'
-      : asksPrice
-        ? 'consulta_precio'
-        : 'consulta_producto';
-
-    const closing = showsBuyIntent
-      ? '\n\n¡Excelente elección! No confirmo pagos ni ventas automáticamente sin verificación. Para avanzar, ¿me autorizas registrar tus datos (nombre, teléfono o correo) para enviarte las instrucciones y programar el seguimiento?'
-      : '\n\n¿Cuál de estas opciones se ajusta mejor a lo que necesitas hoy? Puedo ayudarte con dudas o conectarte con atención humana.';
-
-    return {
-      reply: `Esto es lo que tenemos registrado oficialmente en el catálogo de ${req.business.name}:\n\n${lines.join('\n\n')}${closing}`,
-      engineUsed: 'local',
-      intent,
-      matchedProductIds: matchedProducts.map((p) => p.id),
-      shouldCaptureLead: showsBuyIntent || asksPrice,
-      suggestedFollowUpReason: showsBuyIntent
-        ? 'Mostró intención de compra sobre un producto del catálogo'
-        : asksPrice
-          ? 'Consultó precio y requiere seguimiento comercial'
-          : null,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  if (hasObjection) {
-    const guide = req.business.objectionGuidelines?.trim()
-      ? req.business.objectionGuidelines.trim()
-      : 'Entiendo perfectamente que quieras evaluarlo con calma. Prefiero darte información clara y transparente para que tomes la mejor decisión según tu presupuesto y momento.';
-    return {
-      reply: `${guide}\n\nSi quieres, puedo mostrarte nuestras opciones disponibles con precios exactos registrados o programar un recordatorio cuando prefieras retomarlo.`,
-      engineUsed: 'local',
-      intent: 'objecion',
-      matchedProductIds: [],
-      shouldCaptureLead: true,
-      suggestedFollowUpReason: 'Presentó objeción; programar seguimiento consultivo',
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  if (asksCatalog || asksPrice) {
-    const available = req.catalog.filter((p) => p.available);
-    if (available.length === 0) {
-      return {
-        reply: `En este momento no hay productos o servicios publicados en el catálogo de ${req.business.name}, por lo que no voy a inventar precios ni existencias. ¿Deseas que transfiera tu consulta a atención humana para brindarte información oficial?`,
-        engineUsed: 'local',
-        intent: 'consulta_producto',
-        matchedProductIds: [],
-        shouldCaptureLead: true,
-        suggestedFollowUpReason: 'Consultó catálogo vacío; requiere atención humana',
-        requiresHuman: true,
-        ...extracted,
-      };
-    }
-    const list = available.slice(0, 5).map(
-      (p) => `• ${p.name}: ${p.price.toLocaleString('es-CO')} ${p.currency}${p.promotion ? ` (${p.promotion})` : ''}`,
-    );
-    return {
-      reply: `Estas son las opciones disponibles actualmente en ${req.business.name}:\n\n${list.join('\n')}\n\nDime sobre cuál deseas conocer los detalles completos o si buscas algo específico.`,
-      engineUsed: 'local',
-      intent: asksPrice ? 'consulta_precio' : 'consulta_producto',
-      matchedProductIds: available.slice(0, 5).map((p) => p.id),
-      shouldCaptureLead: asksPrice,
-      suggestedFollowUpReason: asksPrice ? 'Solicitó lista de precios' : null,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  if (isGreeting) {
-    return {
-      reply: `${req.business.welcomeMessage || `¡Hola${greetingName}! Soy SELLER JAIR, asistente comercial de ${req.business.name}.`}\n\nEstoy aquí para orientarte con información real de nuestros productos, servicios, precios y preguntas frecuentes. ¿En qué te puedo ayudar hoy?`,
-      engineUsed: 'local',
-      intent: 'saludo',
-      matchedProductIds: [],
-      shouldCaptureLead: false,
-      suggestedFollowUpReason: null,
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  return {
-    reply: `Gracias por escribirnos${greetingName}. Soy SELLER JAIR de ${req.business.name}. No cuento con un dato exacto registrado sobre esa consulta y prefiero nunca inventar precios, existencias ni condiciones.\n\nPuedo mostrarte nuestro catálogo actual, responder preguntas frecuentes o pasar tu mensaje al equipo humano. ¿Qué prefieres?`,
-    engineUsed: 'local',
-    intent: 'general',
-    matchedProductIds: [],
-    shouldCaptureLead: false,
-    suggestedFollowUpReason: null,
-    requiresHuman: false,
-    ...extracted,
-  };
+  return runConversationalLocalEngine(req);
 }
 
 function buildSystemInstruction(req: SellerChatRequest): string {
@@ -309,17 +113,18 @@ function buildSystemInstruction(req: SellerChatRequest): string {
       ? req.faqs.map((f) => `- P: ${f.question}\n  R: ${f.answer}`).join('\n')
       : '(Sin preguntas frecuentes registradas.)';
 
-  return `Eres SELLER JAIR, el asistente comercial inteligente oficial de "${req.business.name}" (Director: ${req.business.director}, Sector: ${req.business.sector}).
-Hablas siempre en español natural, amable, persuasivo, ético y profesional.
+  return `Eres SELLER JAIR, el asistente comercial consultivo oficial de "${req.business.name}" (Director: ${req.business.director}, Sector: ${req.business.sector}).
+Hablas siempre en español natural, cercano, empático, persuasivo sin presionar y profesional. Nunca uses plantillas robóticas ni repitas el mismo texto literal en cada turno.
 
 REGLAS ESTRICTAS (PROHIBIDO INCUMPLIR):
-1. NUNCA inventes precios, productos, servicios, descuentos, existencias, horarios, enlaces, pagos confirmados ni ventas cerradas.
-2. Utiliza ÚNICAMENTE el catálogo y las preguntas frecuentes oficiales que aparecen abajo. Si algo no está listado, dilo con honestidad y ofrece transferir a un asesor humano.
-3. No prometas ni confirmes pagos recibidos. Si el cliente quiere comprar, orienta el proceso y solicita autorización para registrar sus datos y dar seguimiento.
-4. Respeta siempre la privacidad y pide consentimiento antes de guardar datos personales o enviar seguimientos.
-5. Mantén respuestas claras, concisas y útiles (idealmente 2 a 5 frases o viñetas limpias).
-6. Guía de tono del negocio: ${req.business.toneGuidelines || 'Profesional, cercano y consultivo.'}
-7. Manejo de objeciones: ${req.business.objectionGuidelines || 'Escucha con empatía, resalta valor real y ofrece opciones verificables.'}
+1. NUNCA inventes características, entregables no descritos, precios, descuentos, medios de pago (bancos, Nequi, PSE, tarjetas, pasarelas), existencias, horarios, enlaces, reservas ni ventas confirmadas.
+2. Utiliza ÚNICAMENTE el catálogo y las preguntas frecuentes oficiales que aparecen abajo. Si preguntan por un producto inexistente, medios de pago no registrados o detalles que no figuran en el catálogo, reconócelo con honestidad, marca requiresHuman: true y ofrece alternativas reales registradas si existen.
+3. En objeciones de precio o valor, responde con empatía sin presionar, destaca el beneficio real registrado y ofrece una alternativa de menor inversión SOLO si existe en el catálogo oficial.
+4. No confirmes pagos ni reservas sin una verificación externa real. Cuando el cliente quiera contratar, comparte el enlace oficial solo si está registrado; si no existe enlace, explica que debe coordinarse con atención humana (requiresHuman: true).
+5. No registres ni solicites almacenar datos personales sin pedir autorización expresa.
+6. Mantén coherencia con el historial reciente para resolver referencias como "esa sesión", "contratarla", "costosa" o "qué incluye".
+7. Guía de tono del negocio: ${req.business.toneGuidelines || 'Profesional, cercano y consultivo.'}
+8. Manejo de objeciones: ${req.business.objectionGuidelines || 'Escucha con empatía, evita presionar y ofrece únicamente opciones verificables.'}
 
 CATÁLOGO OFICIAL REGISTRADO:
 ${catalogBlock}
@@ -335,7 +140,7 @@ const REPLY_JSON_SCHEMA = {
     intent: {
       type: 'string',
       description:
-        'Una de: saludo, consulta_producto, consulta_precio, interes_compra, objecion, pregunta_frecuente, datos_contacto, solicitud_humano, general',
+        'Una de: saludo, consulta_producto, consulta_precio, consulta_detalle, consulta_pago, interes_compra, objecion, pregunta_frecuente, datos_contacto, solicitud_humano, producto_inexistente, general',
     },
     matchedProductIds: {
       type: 'array',
@@ -353,11 +158,14 @@ const VALID_INTENTS = new Set<SellerAIReply['intent']>([
   'saludo',
   'consulta_producto',
   'consulta_precio',
+  'consulta_detalle',
+  'consulta_pago',
   'interes_compra',
   'objecion',
   'pregunta_frecuente',
   'datos_contacto',
   'solicitud_humano',
+  'producto_inexistente',
   'general',
 ]);
 
@@ -552,6 +360,6 @@ export async function generateSellerReply(req: SellerChatRequest): Promise<Selle
   return {
     ...localRes,
     warning:
-      'Respondiendo con el Motor Local (base de conocimientos) porque Gemini no tiene clave activa en el servidor.',
+      'Usando Motor Local gratuito (base de conocimientos oficial): Gemini no está configurado en el servidor.',
   };
 }

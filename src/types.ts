@@ -244,11 +244,14 @@ export interface SellerAIReply {
     | 'saludo'
     | 'consulta_producto'
     | 'consulta_precio'
+    | 'consulta_detalle'
+    | 'consulta_pago'
     | 'interes_compra'
     | 'objecion'
     | 'pregunta_frecuente'
     | 'datos_contacto'
     | 'solicitud_humano'
+    | 'producto_inexistente'
     | 'general';
   matchedProductIds: string[];
   shouldCaptureLead: boolean;

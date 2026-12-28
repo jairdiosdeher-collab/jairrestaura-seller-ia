@@ -556,7 +556,7 @@ export default function App() {
         return a;
       });
 
-      // Optionally update existing contact status / detected info
+      // Optionally update existing contact status / detected info strictly respecting explicit consent
       const nextContacts = !isDemo
         ? prev.contacts.map((c) => {
             if (c.id !== contactId) return c;
@@ -566,8 +566,8 @@ export default function App() {
                 aiRes.intent === 'interes_compra' && c.status !== 'cliente'
                   ? 'interesado'
                   : c.status,
-              phone: c.phone || aiRes.detectedPhone || '',
-              email: c.email || aiRes.detectedEmail || '',
+              phone: c.consent ? c.phone || aiRes.detectedPhone || '' : c.phone,
+              email: c.consent ? c.email || aiRes.detectedEmail || '' : c.email,
               updatedAt: now,
             };
           })

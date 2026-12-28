@@ -85,6 +85,7 @@ export function LandingPage({
   const [demoInput, setDemoInput] = useState('');
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
+  const [demoWarning, setDemoWarning] = useState<string | null>(null);
 
   // Contact Form State
   const [leadName, setLeadName] = useState('');
@@ -118,6 +119,7 @@ export function LandingPage({
         userMessage: clean,
         contactName: 'Visitante',
       });
+      setDemoWarning(res.warning ?? null);
       setDemoMessages((prev) => [
         ...prev,
         {
@@ -426,6 +428,11 @@ export function LandingPage({
                     })}
                     {demoLoading && (
                       <div className="text-xs text-muted-ink">SELLER JAIR está consultando el catálogo…</div>
+                    )}
+                    {demoWarning && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                        {demoWarning}
+                      </div>
                     )}
                     {demoError && (
                       <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
