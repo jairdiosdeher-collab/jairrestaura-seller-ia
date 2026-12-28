@@ -1,0 +1,6 @@
+{
+  "name": "JAIRRESTAURA SELLER IA",
+  "description": "Plataforma inteligente de automatización comercial, CRM, catálogo y atención al cliente 24/7 con el asistente vendedor SELLER JAIR.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
