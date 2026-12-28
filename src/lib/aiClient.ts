@@ -32,10 +32,14 @@ function localBrowserFallback(
   faqs: FAQItem[],
   history: ChatMessage[],
   contactName?: string,
+  contactAuthorized?: boolean,
+  reason?: string,
 ): SellerAIReply {
   const result = runConversationalLocalEngine({
     userMessage,
     contactName,
+    contactAuthorized,
+    ownerName: business.activeUserName,
     history: history.slice(-10).map((m) => ({ sender: m.sender, text: m.text })),
     business: {
       name: business.name,
@@ -68,8 +72,9 @@ function localBrowserFallback(
 
   return {
     ...result,
-    warning:
-      'Usando Motor Local en el navegador (base de conocimientos oficial): el servidor no respondió.',
+    warning: reason
+      ? `Usando Motor Local en el navegador (base de conocimientos oficial): ${reason}`
+      : 'Usando Motor Local en el navegador (base de conocimientos oficial): el servidor no respondió.',
   };
 }
 
@@ -80,8 +85,9 @@ export async function askSellerAI(params: {
   history: ChatMessage[];
   userMessage: string;
   contactName?: string;
+  contactAuthorized?: boolean;
 }): Promise<SellerAIReply> {
-  const { business, products, faqs, history, userMessage, contactName } = params;
+  const { business, products, faqs, history, userMessage, contactName, contactAuthorized } = params;
 
   try {
     const res = await fetch('/api/ai/chat', {
@@ -91,6 +97,8 @@ export async function askSellerAI(params: {
         provider: business.aiProvider,
         userMessage,
         contactName,
+        contactAuthorized: Boolean(contactAuthorized),
+        ownerName: business.activeUserName,
         history: history.slice(-10).map((m) => ({ sender: m.sender, text: m.text })),
         business: {
           name: business.name,
@@ -129,10 +137,28 @@ export async function askSellerAI(params: {
 
     return (await res.json()) as SellerAIReply;
   } catch (err) {
-    // Propagate explicit provider configuration errors (e.g. user specifically picked Gemini/Ollama)
-    if (business.aiProvider !== 'local' && business.aiProvider !== 'auto' && err instanceof Error) {
+    // Propagate explicit self-hosted provider errors (Ollama/KoboldCpp/Custom)
+    if (
+      business.aiProvider !== 'local' &&
+      business.aiProvider !== 'auto' &&
+      business.aiProvider !== 'gemini' &&
+      err instanceof Error
+    ) {
       throw err;
     }
-    return localBrowserFallback(userMessage, business, products, faqs, history, contactName);
+    const reason =
+      business.aiProvider === 'gemini' && err instanceof Error
+        ? `Gemini falló (${err.message}).`
+        : undefined;
+    return localBrowserFallback(
+      userMessage,
+      business,
+      products,
+      faqs,
+      history,
+      contactName,
+      contactAuthorized,
+      reason,
+    );
   }
 }

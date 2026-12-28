@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Send, Trash2 } from 'lucide-react';
 import { askSellerAI } from '../../lib/aiClient';
-import { ENGINE_LABELS } from '../../lib/constants';
+import { ENGINE_LABELS, INTENT_LABELS } from '../../lib/constants';
 import type {
   AIStatusResponse,
   BusinessProfile,
@@ -71,6 +71,7 @@ export function AgentView({
         history: nextHistory,
         userMessage: clean,
         contactName: 'Cliente de prueba',
+        contactAuthorized: false,
       });
       if (res.warning) setLastWarning(res.warning);
       setMessages((prev) => [
@@ -82,6 +83,7 @@ export function AgentView({
           timestamp: new Date().toISOString(),
           engineUsed: res.engineUsed,
           intent: res.intent,
+          secondaryIntents: res.secondaryIntents,
           requiresHuman: res.requiresHuman,
         },
       ]);
@@ -175,7 +177,14 @@ export function AgentView({
                     {m.intent && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span>{m.intent.replace('_', ' ')}</span>
+                        <span>
+                          {INTENT_LABELS[m.intent] || m.intent.replaceAll('_', ' ')}
+                          {m.secondaryIntents && m.secondaryIntents.length > 0
+                            ? ` (+ ${m.secondaryIntents
+                                .map((si) => INTENT_LABELS[si] || si.replaceAll('_', ' '))
+                                .join(', ')})`
+                            : ''}
+                        </span>
                       </>
                     )}
                     {m.requiresHuman && (

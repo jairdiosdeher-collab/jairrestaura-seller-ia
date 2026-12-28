@@ -428,7 +428,7 @@ export default function App() {
       assignedTo: 'SELLER JAIR',
       isDemo: payload.isDemo,
       messages: [userMsg],
-      lastIntent: 'general',
+      lastIntent: 'consulta_general',
       unreadCount: 0,
       createdAt: now,
       updatedAt: now,
@@ -447,6 +447,7 @@ export default function App() {
       history: [userMsg],
       userMessage: payload.initialMessage,
       contactName: payload.contactName,
+      contactAuthorized: payload.consent,
     });
 
     applyAiReplyEffects(convId, payload.contactName, payload.isDemo, payload.consent, contactId, aiRes);
@@ -485,6 +486,7 @@ export default function App() {
     }));
 
     if (sender === 'cliente' && autoReply && conv.status !== 'humana') {
+      const contact = state.contacts.find((c) => c.id === conv.contactId);
       const aiRes = await askSellerAI({
         business,
         products: bizProducts,
@@ -492,8 +494,8 @@ export default function App() {
         history: updatedMessages,
         userMessage: text,
         contactName: conv.contactName,
+        contactAuthorized: Boolean(contact?.consent),
       });
-      const contact = state.contacts.find((c) => c.id === conv.contactId);
       applyAiReplyEffects(
         conversationId,
         conv.contactName,
@@ -522,6 +524,7 @@ export default function App() {
         timestamp: now,
         engineUsed: aiRes.engineUsed,
         intent: aiRes.intent,
+        secondaryIntents: aiRes.secondaryIntents,
         suggestedProductIds: aiRes.matchedProductIds,
         requiresHuman: aiRes.requiresHuman,
       };
@@ -563,7 +566,7 @@ export default function App() {
             return {
               ...c,
               status:
-                aiRes.intent === 'interes_compra' && c.status !== 'cliente'
+                aiRes.intent === 'contratacion' && c.status !== 'cliente'
                   ? 'interesado'
                   : c.status,
               phone: c.consent ? c.phone || aiRes.detectedPhone || '' : c.phone,

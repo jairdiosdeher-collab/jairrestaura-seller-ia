@@ -88,6 +88,8 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
       catalog: Array.isArray(body.catalog) ? body.catalog.slice(0, 50) : [],
       faqs: Array.isArray(body.faqs) ? body.faqs.slice(0, 40) : [],
       contactName: typeof body.contactName === 'string' ? body.contactName.slice(0, 80) : undefined,
+      contactAuthorized: Boolean(body.contactAuthorized),
+      ownerName: typeof body.ownerName === 'string' ? body.ownerName.slice(0, 120) : undefined,
     };
 
     const result = await generateSellerReply(payload);

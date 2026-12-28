@@ -415,6 +415,25 @@ export const ENGINE_LABELS: Record<string, string> = {
   custom: 'API Compatible',
 };
 
+export const INTENT_LABELS: Record<string, string> = {
+  saludo: 'saludo',
+  consulta_producto: 'consulta producto',
+  consulta_servicio: 'consulta servicio',
+  recomendacion: 'recomendación',
+  comparacion: 'comparación',
+  consulta_precio: 'consulta precio',
+  consulta_planes: 'consulta planes',
+  consulta_detalle: 'consulta detalle',
+  consulta_pago: 'consulta pago',
+  contratacion: 'contratación',
+  objecion: 'objeción',
+  pregunta_frecuente: 'pregunta frecuente',
+  datos_contacto: 'datos de contacto',
+  solicitud_humana: 'solicitud humana',
+  producto_inexistente: 'no registrado',
+  consulta_general: 'consulta general',
+};
+
 export function formatMoney(amount: number, currency = 'COP'): string {
   try {
     return new Intl.NumberFormat('es-CO', {

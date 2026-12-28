@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import {
   CHANNEL_LABELS,
+  INTENT_LABELS,
   formatMoney,
   formatTime,
 } from '../../lib/constants';
@@ -398,7 +399,14 @@ export function InboxView({
                         {m.intent && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span>intención: {m.intent.replace('_', ' ')}</span>
+                            <span>
+                              intención: {INTENT_LABELS[m.intent] || m.intent.replaceAll('_', ' ')}
+                              {m.secondaryIntents && m.secondaryIntents.length > 0
+                                ? ` (+ ${m.secondaryIntents
+                                    .map((si) => INTENT_LABELS[si] || si.replaceAll('_', ' '))
+                                    .join(', ')})`
+                                : ''}
+                            </span>
                           </>
                         )}
                       </div>

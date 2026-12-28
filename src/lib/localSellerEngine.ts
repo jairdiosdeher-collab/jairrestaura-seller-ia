@@ -40,6 +40,8 @@ export interface LocalEngineInput {
   catalog: EngineCatalogItem[];
   faqs: EngineFAQItem[];
   contactName?: string;
+  contactAuthorized?: boolean;
+  ownerName?: string;
 }
 
 const STOPWORDS = new Set([
@@ -75,15 +77,51 @@ const STOPWORDS = new Set([
   'descripcion', 'explica', 'explicame', 'cuentame', 'hablame', 'recibo',
   'recibe', 'beneficio', 'beneficios', 'caracteristica', 'caracteristicas',
   'detalle', 'detalles', 'tres', 'dos', 'uno', 'usted', 'ustedes',
-  'nosotros', 'mio', 'mia', 'tuyo', 'tuya',
+  'nosotros', 'mio', 'mia', 'tuyo', 'tuya', 'necesito', 'necesita',
+  'recomiendas', 'recomienda', 'recomiendan', 'recomendar', 'recomendacion',
+  'aconsejas', 'conviene', 'mejor', 'elegir', 'decidir', 'ayuda',
+  'pequeno', 'pequena', 'recibo', 'alcanzo', 'tiempo', 'pierdo', 'perdiendo',
+  'responder', 'contestar', 'atender', 'sistema', 'inteligencia', 'artificial',
+  'whatsapp', 'instagram', 'messenger', 'correo', 'negocio', 'empresa',
+  'cliente', 'clientes', 'consulta', 'consultas', 'mensaje', 'mensajes',
 ]);
 
-function normalizeText(text: string): string {
+/**
+ * Generic commercial domain words that appear inside product titles/descriptions
+ * but MUST NOT trigger a direct product match on their own (e.g. a customer
+ * saying "pierdo ventas y no hago seguimiento" is describing a problem, NOT
+ * asking for "Guía Práctica de Ventas y Seguimiento IA").
+ */
+const GENERIC_DOMAIN_TOKENS = new Set([
+  'venta', 'ventas', 'seguimiento', 'seguimientos', 'atencion',
+  'automatizar', 'automatizacion', 'comercial', 'comerciales',
+  'digital', 'digitales', 'proceso', 'procesos', 'canal', 'canales',
+  'catalogo', 'preguntas', 'frecuentes', 'reglas', 'ordenar',
+  'emprendedor', 'emprendedores', 'individual', 'acompanamiento',
+  'formacion', 'consultoria',
+]);
+
+const RESERVED_ROLE_NAMES = new Set([
+  'visitante',
+  'cliente de prueba',
+  'cliente',
+  'usuario',
+  'propietario',
+  'administrador',
+  'admin',
+  'asesor',
+  'asesor humano',
+  'agente',
+  'agente humano',
+  'director',
+]);
+
+function normalizeForMatching(text: string): string {
   return text
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\w\s@.+()-]/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -98,7 +136,7 @@ function stemSpanish(word: string): string {
 }
 
 function extractKeywords(text: string): string[] {
-  return normalizeText(text)
+  return normalizeForMatching(text)
     .split(/\s+/)
     .filter((w) => w.length >= 3 && !STOPWORDS.has(w));
 }
@@ -122,7 +160,9 @@ function typeLabel(type: EngineCatalogItem['type']): string {
 function availabilityText(p: EngineCatalogItem): string {
   if (!p.available) return 'no está disponible por el momento';
   if (p.stock === null) return 'disponible';
-  if (p.stock > 0) return `disponible (${p.stock} ${p.stock === 1 ? 'cupo/unidad registrada' : 'cupos/unidades registrados'})`;
+  if (p.stock > 0) {
+    return `disponible (${p.stock} ${p.stock === 1 ? 'cupo/unidad registrada' : 'cupos/unidades registrados'})`;
+  }
   return 'agotado actualmente';
 }
 
@@ -139,12 +179,47 @@ function extractContactData(text: string) {
   };
 }
 
+/**
+ * Prevents calling a buyer by the business owner/director's name or generic role labels,
+ * and respects authorization flag when provided.
+ */
+function pickSafeCustomerName(input: LocalEngineInput): string {
+  if (input.contactAuthorized === false) return '';
+  if (!input.contactName) return '';
+
+  const raw = input.contactName.trim();
+  const norm = normalizeForMatching(raw);
+  if (!norm || RESERVED_ROLE_NAMES.has(norm)) return '';
+
+  const blockedTokens = new Set<string>();
+  const ownerSources = [input.business.director, input.ownerName || ''];
+  for (const src of ownerSources) {
+    const clean = normalizeForMatching(src);
+    if (!clean) continue;
+    for (const token of clean.split(/\s+/)) {
+      if (token.length >= 3 && !['pastor', 'psicologo', 'director', 'del', 'los'].includes(token)) {
+        blockedTokens.add(token);
+      }
+    }
+  }
+
+  const candidateFirst = norm.split(/\s+/)[0];
+  if (
+    blockedTokens.has(candidateFirst) ||
+    norm === normalizeForMatching(input.business.director) ||
+    (input.ownerName && norm === normalizeForMatching(input.ownerName))
+  ) {
+    return '';
+  }
+
+  return raw;
+}
+
 function scoreProduct(text: string, p: EngineCatalogItem): number {
-  const q = normalizeText(text);
+  const q = normalizeForMatching(text);
   const keywords = extractKeywords(text);
-  const nameNorm = normalizeText(p.name);
-  const catNorm = normalizeText(p.category);
-  const descNorm = normalizeText(p.description);
+  const nameNorm = normalizeForMatching(p.name);
+  const catNorm = normalizeForMatching(p.category);
   const nameTokens = new Set(extractKeywords(p.name).map(stemSpanish));
   const catTokens = new Set(extractKeywords(p.category).map(stemSpanish));
   const descTokens = new Set(extractKeywords(p.description).map(stemSpanish));
@@ -152,23 +227,27 @@ function scoreProduct(text: string, p: EngineCatalogItem): number {
   let score = 0;
 
   if (nameNorm.length >= 4 && q.includes(nameNorm)) {
-    score += 12;
+    score += 14;
   }
 
   for (const kw of keywords) {
     const st = stemSpanish(kw);
-    if (nameTokens.has(st) || (kw.length >= 5 && nameNorm.includes(kw))) {
-      score += 4;
-    } else if (catTokens.has(st) || (kw.length >= 5 && catNorm.includes(kw))) {
-      score += 2.5;
+    const isGeneric = GENERIC_DOMAIN_TOKENS.has(kw) || GENERIC_DOMAIN_TOKENS.has(st);
+
+    if (nameTokens.has(st) || (kw.length >= 5 && !isGeneric && nameNorm.includes(kw))) {
+      score += isGeneric ? 0.5 : 4;
+    } else if (catTokens.has(st) || (kw.length >= 5 && !isGeneric && catNorm.includes(kw))) {
+      score += isGeneric ? 0.4 : 2.5;
     } else if (descTokens.has(st)) {
-      score += 1.2;
+      score += isGeneric ? 0.25 : 1.2;
     }
   }
 
-  if (nameNorm.includes('diagnostico') && q.includes('diagnostico')) score += 2;
-  if (nameNorm.includes('guia') && (q.includes('guia') || q.includes('manual'))) score += 2;
-  if (nameNorm.includes('implementacion') && q.includes('implementacion')) score += 2;
+  // Distinct product-identifying tokens only
+  if (nameNorm.includes('diagnostico') && q.includes('diagnostico')) score += 4;
+  if (nameNorm.includes('guia') && /\b(guia|manual)\b/.test(q)) score += 4;
+  if (nameNorm.includes('implementacion') && /\bimplementacion\b/.test(q)) score += 4;
+  if (nameNorm.includes('sesion') && /\bsesion\b/.test(q)) score += 2.5;
 
   return score;
 }
@@ -181,25 +260,56 @@ function findDirectProductMatches(text: string, catalog: EngineCatalogItem[]): E
     .map((item) => item.product);
 }
 
+function findServiceByRole(
+  catalog: EngineCatalogItem[],
+  kind: 'diagnostic' | 'implementation' | 'guide',
+): EngineCatalogItem | null {
+  const rx =
+    kind === 'diagnostic'
+      ? /diagnostico|sesion/
+      : kind === 'implementation'
+        ? /implementacion/
+        : /guia|manual/;
+  return catalog.find((p) => rx.test(normalizeForMatching(p.name))) ?? null;
+}
+
 function findUniqueNameHint(q: string, catalog: EngineCatalogItem[]): EngineCatalogItem | null {
   const hints: Array<[RegExp, string]> = [
-    [/\bsesion\b/, 'sesion'],
-    [/\bdiagnostico\b/, 'diagnostico'],
+    [/\b(sesion|diagnostico|asesoria)\b/, 'diagnostico'],
     [/\b(guia|manual)\b/, 'guia'],
     [/\bimplementacion\b/, 'implementacion'],
   ];
   for (const [rx, token] of hints) {
     if (!rx.test(q)) continue;
-    const hits = catalog.filter((p) => normalizeText(p.name).includes(token));
+    const hits = catalog.filter((p) => normalizeForMatching(p.name).includes(token));
     if (hits.length === 1) return hits[0];
   }
   return null;
 }
 
+function findExplicitlyNamedItems(q: string, catalog: EngineCatalogItem[]): EngineCatalogItem[] {
+  const hits: EngineCatalogItem[] = [];
+  for (const p of catalog) {
+    const nameNorm = normalizeForMatching(p.name);
+    if (nameNorm.length >= 4 && q.includes(nameNorm)) {
+      hits.push(p);
+      continue;
+    }
+    if (nameNorm.includes('diagnostico') && /\b(diagnostico|asesoria|sesion)\b/.test(q)) {
+      hits.push(p);
+    } else if (nameNorm.includes('implementacion') && /\bimplementacion( guiada)?\b/.test(q)) {
+      hits.push(p);
+    } else if (nameNorm.includes('guia') && /\b(guia|manual)\b/.test(q)) {
+      hits.push(p);
+    }
+  }
+  return hits;
+}
+
 function matchUnambiguousProduct(text: string, catalog: EngineCatalogItem[]): EngineCatalogItem | null {
-  const msgNorm = normalizeText(text);
+  const msgNorm = normalizeForMatching(text);
   const exactHits = catalog.filter((p) => {
-    const nameNorm = normalizeText(p.name);
+    const nameNorm = normalizeForMatching(p.name);
     return nameNorm.length >= 4 && msgNorm.includes(nameNorm);
   });
   if (exactHits.length === 1) return exactHits[0];
@@ -247,8 +357,8 @@ function findMatchingFaq(
   let best: { faq: EngineFAQItem; score: number } | null = null;
 
   for (const faq of faqs) {
-    const qNorm = normalizeText(faq.question);
-    const aNorm = normalizeText(faq.answer);
+    const qNorm = normalizeForMatching(faq.question);
+    const aNorm = normalizeForMatching(faq.answer);
     const qTokens = new Set(extractKeywords(faq.question).map(stemSpanish));
     const aTokens = new Set(extractKeywords(faq.answer).map(stemSpanish));
     let score = 0;
@@ -270,22 +380,15 @@ function findMatchingFaq(
 }
 
 function findPlansFaq(faqs: EngineFAQItem[], productName?: string): EngineFAQItem | null {
-  const pNorm = productName ? normalizeText(productName) : '';
+  const pNorm = productName ? normalizeForMatching(productName) : '';
   for (const faq of faqs) {
-    const text = normalizeText(`${faq.question} ${faq.answer}`);
+    const text = normalizeForMatching(`${faq.question} ${faq.answer}`);
     if (!/\b(plan|planes|modalidad|modalidades)\b/.test(text)) continue;
     if (!pNorm || text.includes(pNorm)) {
       return faq;
     }
   }
   return null;
-}
-
-function pickGreetingName(contactName?: string): string {
-  if (!contactName) return '';
-  const lower = contactName.trim().toLowerCase();
-  if (lower === 'visitante' || lower === 'cliente de prueba' || lower === 'cliente') return '';
-  return contactName.trim();
 }
 
 function formatShortOptionLine(p: EngineCatalogItem): string {
@@ -371,8 +474,8 @@ function formatGroupedCatalog(
   return blocks.join('\n\n');
 }
 
-function formatCatalogComparison(catalog: EngineCatalogItem[], faqs: EngineFAQItem[]): string {
-  const ordered = [...catalog].sort((a, b) => a.price - b.price);
+function formatCatalogComparison(items: EngineCatalogItem[], faqs: EngineFAQItem[]): string {
+  const ordered = [...items].sort((a, b) => a.price - b.price);
   const itemsBlock = ordered
     .map((p, idx) => {
       const plansFaq = findPlansFaq(faqs, p.name);
@@ -392,25 +495,143 @@ function formatCatalogComparison(catalog: EngineCatalogItem[], faqs: EngineFAQIt
     })
     .join('\n\n');
 
-  const summaryLines: string[] = [];
-  if (ordered.length >= 2) {
-    const cheapest = ordered[0];
-    const highest = ordered[ordered.length - 1];
-    summaryLines.push(
-      `Diferencias principales según los datos registrados: la opción de menor inversión es ${cheapest.name} (${typeLabel(cheapest.type).toLowerCase()}, ${formatMoneySimple(cheapest.price, cheapest.currency)}) y la de mayor inversión es ${highest.name} (${typeLabel(highest.type).toLowerCase()}, ${formatMoneySimple(highest.price, highest.currency)}).`,
+  const isTwoServices = ordered.length === 2 && ordered.every((p) => p.type === 'servicio');
+  const title = isTwoServices
+    ? 'Diferencias entre los dos servicios consultados (según el catálogo oficial):'
+    : `Comparación oficial de las ${ordered.length} opciones registradas (ordenadas de menor a mayor inversión):`;
+
+  const diffNote =
+    ordered.length >= 2
+      ? `Resumen de diferencia: ${ordered[0].name} (${typeLabel(ordered[0].type).toLowerCase()}, ${formatMoneySimple(ordered[0].price, ordered[0].currency)}) es la alternativa de menor inversión y está orientada a su alcance registrado; ${ordered[ordered.length - 1].name} (${typeLabel(ordered[ordered.length - 1].type).toLowerCase()}, ${formatMoneySimple(ordered[ordered.length - 1].price, ordered[ordered.length - 1].currency)}) implica un alcance distinto según su descripción oficial.`
+      : '';
+
+  const transparencyNote = isTwoServices
+    ? 'Importante: ninguno de los servicios garantiza conexión automática activa a WhatsApp Business Cloud API ni atención automática 24/7 en canales externos mientras no se configuren credenciales e infraestructura aparte.'
+    : 'No existen planes ni submodalidades diferenciados registrados dentro de estas opciones, ni voy a inventar características o integraciones fuera de lo documentado.';
+
+  return `${title}\n\n${itemsBlock}\n\n${diffNote}\n\n${transparencyNote}\n\nSi me cuentas si ya tienes claro tu catálogo y proceso o prefieres ordenar primero tu situación, puedo orientarte sin presión.`;
+}
+
+function buildConsultativeRecommendation(params: {
+  q: string;
+  bizName: string;
+  addr: string;
+  availableCatalog: EngineCatalogItem[];
+  asksComparisonToo: boolean;
+  asksPriceToo: boolean;
+}): SellerAIReply {
+  const { q, bizName, addr, availableCatalog, asksComparisonToo, asksPriceToo } = params;
+  const diag = findServiceByRole(availableCatalog, 'diagnostic');
+  const impl = findServiceByRole(availableCatalog, 'implementation');
+  const guide = findServiceByRole(availableCatalog, 'guide');
+
+  const mentionsWhatsApp = /whatsapp/.test(q);
+  const mentionsFollowUp = /seguimiento|pierdo (ventas|clientes)|no alcanzo|no respondo/.test(q);
+  const mentionsAutomation = /automatiz|implementar|inteligencia artificial|\bia\b|sistema/.test(q);
+  const clearlyReadyForImpl =
+    /(ya tengo claro|ya se que necesito|solo necesito configurar|quiero acompanamiento para configurar)/.test(q) &&
+    !/(no se si|no se como|no se por donde|no estoy segur)/.test(q);
+
+  const problemParts: string[] = [];
+  if (mentionsWhatsApp) problemParts.push('recibir consultas por WhatsApp sin alcanzar a responderlas a tiempo');
+  if (mentionsFollowUp && !mentionsWhatsApp) problemParts.push('perder oportunidades por falta de respuesta o seguimiento oportuno');
+  if (mentionsFollowUp && mentionsWhatsApp) problemParts.push('perder ventas por falta de seguimiento');
+  if (mentionsAutomation && problemParts.length === 0) problemParts.push('querer ordenar y automatizar la atención sin tener claro el primer paso');
+
+  const problemSummary =
+    problemParts.length > 0
+      ? `Entiendo la situación que describes${addr}: ${problemParts.join(' y ')}.`
+      : `Gracias por explicar tu necesidad${addr}. Antes de sugerir una compra, conviene elegir el servicio que realmente se ajuste a tu etapa actual.`;
+
+  const lines: string[] = [problemSummary];
+
+  if (diag || impl) {
+    lines.push('\nEn el catálogo oficial de ' + bizName + ' hay dos servicios distintos según qué tan claro tengas tu proceso hoy:');
+    if (diag) {
+      lines.push(
+        `• ${diag.name} (Servicio · ${formatMoneySimple(diag.price, diag.currency)} · ${availabilityText(diag)}): ${diag.description}`,
+      );
+    }
+    if (impl) {
+      lines.push(
+        `• ${impl.name} (Servicio · ${formatMoneySimple(impl.price, impl.currency)} · ${availabilityText(impl)}): ${impl.description}`,
+      );
+    }
+  }
+
+  let matchedProductIds: string[] = [];
+  let recommendationReason = '';
+
+  if (clearlyReadyForImpl && impl) {
+    lines.push(
+      `\nRecomendación: dado que ya tienes claridad sobre configurar tu sistema con acompañamiento, la opción más coherente es ${impl.name} (${formatMoneySimple(impl.price, impl.currency)}).`,
+    );
+    matchedProductIds = [impl.id];
+    recommendationReason = 'El cliente indicó tener claro que necesita acompañamiento de configuración.';
+  } else if (diag) {
+    const whyText = impl
+      ? `Mi recomendación es comenzar por ${diag.name} (${formatMoneySimple(diag.price, diag.currency)}), y no pasar directo a ${impl.name} (${formatMoneySimple(impl.price, impl.currency)}). ¿Por qué? Porque cuando todavía hay dudas entre asesoría e implementación o no está definido cómo empezar, una sesión de 60 minutos permite ordenar tu proceso de atención, catálogo, seguimiento y necesidades de automatización antes de invertir en una implementación mayor.`
+      : `Mi recomendación es comenzar por ${diag.name} (${formatMoneySimple(diag.price, diag.currency)}) porque permite ordenar tu proceso de atención, catálogo y seguimiento antes de tomar decisiones técnicas mayores.`;
+    lines.push(`\n${whyText}`);
+    if (impl) {
+      lines.push(
+        `Más adelante, si confirmas que quieres acompañamiento directo para cargar tu catálogo real, preguntas frecuentes, reglas y preparación de canales, puedes evaluar ${impl.name} (${formatMoneySimple(impl.price, impl.currency)}, ${availabilityText(impl)}).`,
+      );
+      matchedProductIds = [diag.id, impl.id];
+    } else {
+      matchedProductIds = [diag.id];
+    }
+    recommendationReason =
+      'El cliente describe un problema operativo y duda entre asesoría e implementación; se recomienda empezar con Diagnóstico Comercial para ordenar el proceso antes de implementar.';
+  } else if (impl) {
+    lines.push(
+      `\nActualmente el servicio registrado disponible para acompañarte es ${impl.name} (${formatMoneySimple(impl.price, impl.currency)}).`,
+    );
+    matchedProductIds = [impl.id];
+    recommendationReason = 'Único servicio de acompañamiento disponible en el catálogo.';
+  }
+
+  if (guide) {
+    lines.push(
+      `\n(Nota: existe aparte un producto digital de autoestudio, ${guide.name}, pero no es un servicio de asesoría ni de implementación; por eso no lo selecciono como recomendación principal para este caso.)`,
     );
   }
-  summaryLines.push(
-    'No existen planes ni submodalidades diferenciados registrados dentro de estas opciones, ni voy a inventar características o beneficios fuera de lo documentado.',
+
+  lines.push(
+    '\nTransparencia importante: ninguno de estos servicios incluye ni garantiza una conexión automática funcional a WhatsApp Business Cloud API ni atención automática 24/7 en canales externos; esas integraciones requieren cuentas oficiales de Meta, credenciales y configuración externa independiente.',
   );
 
-  return `Comparación oficial de las ${ordered.length} opciones registradas (ordenadas de menor a mayor inversión):\n\n${itemsBlock}\n\n${summaryLines.join(' ')}\n\n¿Cuál se adapta mejor a lo que buscas? Si quieres, puedo profundizar en una opción puntual o ayudarte con el siguiente paso.`;
+  lines.push(
+    '\nPara orientarte aún mejor sin presionarte a contratar, cuéntame dos cosas:\n1. ¿Aproximadamente cuántas consultas recibes al día por WhatsApp?\n2. ¿Ya tienes definidos tus productos, precios y preguntas frecuentes en un documento o todavía están sin ordenar?',
+  );
+
+  const secondaryIntents: string[] = [];
+  if (asksComparisonToo || (diag && impl && /(o implementar|o implementacion|o asesoria|o diagnostico)/.test(q))) {
+    secondaryIntents.push('comparacion');
+  }
+  if (asksPriceToo) {
+    secondaryIntents.push('consulta_precio');
+  }
+
+  return {
+    reply: lines.join('\n'),
+    engineUsed: 'local',
+    intent: 'recomendacion',
+    secondaryIntents: secondaryIntents.length > 0 ? secondaryIntents : undefined,
+    contextUsed: false,
+    recommendationReason,
+    matchedProductIds,
+    shouldCaptureLead: false,
+    suggestedFollowUpReason: 'Solicitó recomendación entre asesoría e implementación',
+    requiresHuman: false,
+  };
 }
 
 function buildSingleProductMultiIntentReply(params: {
   product: EngineCatalogItem;
   bizName: string;
   addr: string;
+  contextUsed: boolean;
   dims: {
     desc: boolean;
     price: boolean;
@@ -421,18 +642,21 @@ function buildSingleProductMultiIntentReply(params: {
   namedMissingPlan: string | null;
   plansFaq: EngineFAQItem | null;
 }): SellerAIReply {
-  const { product: p, bizName, addr, dims, namedMissingPlan, plansFaq } = params;
+  const { product: p, bizName, addr, contextUsed, dims, namedMissingPlan, plansFaq } = params;
   const kindLower = typeLabel(p.type).toLowerCase();
   const sections: string[] = [];
+  const secondaryIntents: string[] = [];
   let requiresHuman = false;
-  let intent: SellerAIReply['intent'] = 'consulta_detalle';
+  let intent: SellerAIReply['intent'] =
+    p.type === 'servicio' ? 'consulta_servicio' : 'consulta_producto';
 
   if (namedMissingPlan) {
     sections.push(
-      `Plan solicitado ("${namedMissingPlan}"): no existe ningún "${namedMissingPlan}" registrado en el catálogo oficial de ${bizName} para ${p.name}, así que no voy a inventar su precio ni sus características. He dejado la consulta marcada para que un asesor humano te aclare o confirme si manejan una modalidad personalizada.`,
+      `Plan solicitado ("${namedMissingPlan}"): no existe ningún "${namedMissingPlan}" registrado en el catálogo oficial de ${bizName}${p ? ` para ${p.name}` : ''}, así que no voy a inventar su precio ni sus características. He dejado la consulta marcada para que un asesor humano te aclare o confirme si manejan una modalidad personalizada.`,
     );
     requiresHuman = true;
-    intent = 'producto_inexistente';
+    intent = 'consulta_planes';
+    secondaryIntents.push('producto_inexistente');
   }
 
   if (dims.desc || dims.deliverables) {
@@ -464,7 +688,7 @@ function buildSingleProductMultiIntentReply(params: {
   }
 
   if (dims.buy) {
-    intent = 'interes_compra';
+    intent = 'contratacion';
     if (!p.available || (p.stock !== null && p.stock <= 0)) {
       sections.push(
         `Cómo comenzar: en este momento ${p.name} figura como ${availabilityText(p)}, por lo que no puedo gestionar una reserva ni confirmar disponibilidad. Puedo escalar tu consulta a atención humana.`,
@@ -489,8 +713,19 @@ function buildSingleProductMultiIntentReply(params: {
     Number(dims.deliverables) +
     Number(dims.buy);
 
-  if (activeDimCount === 1 && dims.price && !namedMissingPlan) {
-    intent = 'consulta_precio';
+  if (!namedMissingPlan && !dims.buy) {
+    if (activeDimCount === 1 && dims.price) {
+      intent = 'consulta_precio';
+    } else if (activeDimCount === 1 && dims.plans) {
+      intent = 'consulta_planes';
+    } else {
+      intent = p.type === 'servicio' ? 'consulta_servicio' : 'consulta_producto';
+      if (dims.price) secondaryIntents.push('consulta_precio');
+      if (dims.plans) secondaryIntents.push('consulta_planes');
+    }
+  } else if (dims.buy) {
+    if (dims.price) secondaryIntents.push('consulta_precio');
+    if (dims.plans) secondaryIntents.push('consulta_planes');
   }
 
   let header = `Sobre ${p.name} (${typeLabel(p.type)} · ${p.category})${addr}:`;
@@ -522,6 +757,9 @@ function buildSingleProductMultiIntentReply(params: {
     reply: `${header}\n\n${sections.map((s) => `• ${s}`).join('\n')}${closing}`,
     engineUsed: 'local',
     intent,
+    secondaryIntents: secondaryIntents.length > 0 ? secondaryIntents : undefined,
+    contextUsed,
+    recommendationReason: null,
     matchedProductIds: [p.id],
     shouldCaptureLead: false,
     suggestedFollowUpReason: namedMissingPlan
@@ -532,9 +770,9 @@ function buildSingleProductMultiIntentReply(params: {
 }
 
 export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIReply {
-  const q = normalizeText(input.userMessage);
+  const q = normalizeForMatching(input.userMessage);
   const extracted = extractContactData(input.userMessage);
-  const name = pickGreetingName(input.contactName);
+  const name = pickSafeCustomerName(input);
   const addr = name ? `, ${name}` : '';
   const biz = input.business;
   const availableCatalog = input.catalog.filter((p) => p.available);
@@ -542,11 +780,11 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
   const priorHistory =
     input.history.length > 0 &&
     input.history[input.history.length - 1].sender === 'cliente' &&
-    normalizeText(input.history[input.history.length - 1].text) === q
+    normalizeForMatching(input.history[input.history.length - 1].text) === q
       ? input.history.slice(0, -1)
       : input.history;
 
-  // Intent signals (combinable — no longer mutually exclusive!)
+  // Intent signals (computed fresh ONLY from current message!)
   const wantsHuman =
     /(hablar con (una |un )?(persona|humano|asesor|alguien|encargado|representante)|persona real|asesor humano|atencion humana|agente humano|necesito un humano|quiero un asesor|llamar|hablar con jair|hablar con el director|queja|reclamo|urgente|soporte humano)/.test(
       q,
@@ -559,6 +797,16 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
 
   const hasObjection =
     /(caro|cara|costoso|costosa|elevado|elevada|muy alto|mucho dinero|no tengo (plata|dinero|presupuesto)|presupuesto|vale la pena|por que deberia|justifica|no estoy segur|dudo|tengo dudas sobre|pensarlo|mas tarde|sin tiempo|no se si me sirve|garantia|descuento)/.test(
+      q,
+    );
+
+  const asksRecommendation =
+    /(que me recomiendas|que recomiendas|que me aconsejas|cual me conviene|cual me recomiendas|no se si necesito|no se cual (elegir|necesito|tomar)|no se como empezar|no se por donde empezar|por donde (empiezo|comienzo|deberia empezar)|que opcion me sirve|me conviene mas|necesito ayuda para decidir|pierdo (ventas|clientes)|no alcanzo a (responder|contestar)|no respondo .* a tiempo|asesoria o implementar|diagnostico o implementacion|quiero automatizar .* no se)/.test(
+      q,
+    );
+
+  const asksCompare =
+    /(compar(a|ar|ame|acion|ativa)|diferencias?\s+(entre|de)|en que se diferencian|cual es la diferencia|\bvs\b|\bversus\b|entre los (tres|dos)|los tres productos|los tres servicios|las tres opciones|todas las opciones)/.test(
       q,
     );
 
@@ -595,11 +843,6 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
   );
   const namedMissingPlan = namedPlanMatch ? `Plan ${namedPlanMatch[1]}` : null;
 
-  const asksCompare =
-    /(compar(a|ar|ame|acion|ativa)|diferencias?\s+(entre|de)|en que se diferencian|cual es la diferencia|\bvs\b|\bversus\b|entre los (tres|dos)|los tres productos|los tres servicios|las tres opciones|todas las opciones)/.test(
-      q,
-    );
-
   const asksPrice =
     /(cuanto cuesta[n]?|cuanto vale[n]?|cuanto sale[n]?|cual es el precio|cual es el costo|cual es el valor|que precio|que costo|que valor|\btarifas?\b|\binversion\b|\bprecios?\b|\bcostos?\b|\bcuesta[n]?\b|\bvale[n]?\b)/.test(
       q,
@@ -633,6 +876,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     !asksDeliverables &&
     !asksPlans &&
     !asksCompare &&
+    !asksRecommendation &&
     !asksPaymentMethods &&
     !showsBuyIntent &&
     !wantsHuman;
@@ -642,13 +886,17 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       q,
     );
 
-  const hasMultiDetailIntent =
-    asksDescription || asksDeliverables || asksPlans || asksPrice || showsBuyIntent;
+  // Explicit multi-item detection (e.g. comparing Diagnostico vs Implementacion)
+  const explicitlyNamed = findExplicitlyNamedItems(q, input.catalog);
 
-  // Resolve products (priority: superlative pick -> direct match -> unique name hint -> conversation context)
-  const directMatches = findDirectProductMatches(input.userMessage, input.catalog);
+  // Single-item direct matches (only trusted when NOT asking open recommendation or multi-item comparison!)
+  const directMatches =
+    !asksRecommendation && !(asksCompare && explicitlyNamed.length >= 2)
+      ? findDirectProductMatches(input.userMessage, input.catalog)
+      : [];
+
   const superlativeProduct =
-    directMatches.length === 0 && availableCatalog.length > 0
+    !asksRecommendation && !asksCompare && directMatches.length === 0 && availableCatalog.length > 0
       ? picksCheapest
         ? [...availableCatalog].sort((a, b) => a.price - b.price)[0]
         : picksMostExpensive
@@ -657,21 +905,29 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       : null;
 
   const uniqueHint =
-    !superlativeProduct && directMatches.length === 0
+    !asksRecommendation && !asksCompare && !superlativeProduct && directMatches.length === 0
       ? findUniqueNameHint(q, input.catalog)
       : null;
 
+  const hasSingleDetailIntent =
+    asksDescription || asksDeliverables || asksPlans || asksPrice || showsBuyIntent || hasObjection;
+
+  // Context is used ONLY when current message doesn't name an item AND genuinely continues prior topic
   const contextProduct =
-    !superlativeProduct &&
-    directMatches.length === 0 &&
+    !asksRecommendation &&
     !asksCompare &&
     !asksServices &&
     !asksProducts &&
     !asksCatalog &&
-    (hasAnaphora || hasMultiDetailIntent || hasObjection)
+    !superlativeProduct &&
+    directMatches.length === 0 &&
+    !uniqueHint &&
+    !namedMissingPlan &&
+    (hasAnaphora || hasSingleDetailIntent)
       ? resolveContextProduct(priorHistory, input.catalog)
       : null;
 
+  const contextUsed = Boolean(contextProduct);
   const focusedProduct = superlativeProduct ?? directMatches[0] ?? uniqueHint ?? contextProduct ?? null;
 
   // 1. Human escalation requested explicitly
@@ -679,7 +935,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     return {
       reply: `Por supuesto${addr}. He marcado esta conversación para atención humana prioritaria con el equipo de ${biz.name} para que una persona real te acompañe directamente.\n\nNo voy a guardar ningún dato personal sin tu permiso. Si deseas que te contacten más rápido, puedes indicarme tu nombre, teléfono o correo y autorizar expresamente su registro para dar seguimiento.`,
       engineUsed: 'local',
-      intent: 'solicitud_humano',
+      intent: 'solicitud_humana',
+      contextUsed: false,
       matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
       shouldCaptureLead: false,
       suggestedFollowUpReason: 'Cliente solicitó hablar con una persona',
@@ -700,6 +957,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       reply: `Gracias por compartir tu ${sharedWhat}${extracted.detectedName ? `, ${extracted.detectedName}` : addr}. Para cuidar tu privacidad, solo registraré esos datos en el CRM de ${biz.name} si confirmas que nos autorizas utilizarlos para atender tu consulta y dar seguimiento.\n\nMientras tanto, ¿deseas avanzar con algún producto o servicio en especial o prefieres que un asesor humano retome la conversación?`,
       engineUsed: 'local',
       intent: 'datos_contacto',
+      contextUsed: false,
       matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
       shouldCaptureLead: true,
       suggestedFollowUpReason: 'Cliente compartió datos de contacto (verificar autorización)',
@@ -720,6 +978,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         reply: `Sobre los medios de pago registrados en ${biz.name}: ${payFaq.answer}\n\nTen en cuenta que yo no confirmo pagos ni reservas sin una verificación externa real. ¿Te gustaría que coordinemos el paso siguiente o que un asesor humano te acompañe?`,
         engineUsed: 'local',
         intent: 'consulta_pago',
+        contextUsed,
         matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
         shouldCaptureLead: false,
         suggestedFollowUpReason: 'Consultó medios de pago registrados',
@@ -731,6 +990,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       reply: `Gracias por preguntar${addr}. Revisé nuestro catálogo y las preguntas frecuentes oficiales de ${biz.name}, pero en este momento no hay medios de pago registrados en la base de información.\n\nPrefiero ser transparente y no inventar bancos, billeteras ni pasarelas de pago. He marcado esta consulta para que un asesor humano te confirme los medios habilitados y el procedimiento real de verificación.`,
       engineUsed: 'local',
       intent: 'consulta_pago',
+      contextUsed,
       matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
       shouldCaptureLead: false,
       suggestedFollowUpReason: 'Preguntó medios de pago no registrados; confirmar con asesor',
@@ -739,7 +999,50 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 4. Objection handling (empathetic, consultative, value-based, real alternative without pressure)
+  // 4. Consultative recommendation / problem-oriented advisory (NEVER hijacked by Guía!)
+  if (asksRecommendation) {
+    const rec = buildConsultativeRecommendation({
+      q,
+      bizName: biz.name,
+      addr,
+      availableCatalog,
+      asksComparisonToo: asksCompare,
+      asksPriceToo: asksPrice,
+    });
+    return { ...rec, ...extracted };
+  }
+
+  // 5. Comparison (2 specific items like Diagnóstico vs Implementación, or full catalog)
+  if (asksCompare) {
+    const compareItems =
+      explicitlyNamed.length >= 2 ? explicitlyNamed : availableCatalog;
+    if (compareItems.length === 0) {
+      return {
+        reply: `En este momento no hay productos ni servicios activos en el catálogo de ${biz.name} para comparar. He marcado la consulta para que una persona del equipo pueda ayudarte.`,
+        engineUsed: 'local',
+        intent: 'comparacion',
+        contextUsed: false,
+        matchedProductIds: [],
+        shouldCaptureLead: false,
+        suggestedFollowUpReason: 'Solicitó comparación con catálogo vacío',
+        requiresHuman: true,
+        ...extracted,
+      };
+    }
+    return {
+      reply: formatCatalogComparison(compareItems, input.faqs),
+      engineUsed: 'local',
+      intent: 'comparacion',
+      contextUsed: false,
+      matchedProductIds: compareItems.map((p) => p.id),
+      shouldCaptureLead: false,
+      suggestedFollowUpReason: 'Comparó opciones del catálogo',
+      requiresHuman: false,
+      ...extracted,
+    };
+  }
+
+  // 6. Objection handling
   if (hasObjection) {
     if (focusedProduct) {
       const lowerAlt = availableCatalog
@@ -758,6 +1061,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         reply: `Entiendo perfectamente que quieras evaluar la inversión antes de decidir${addr}. No hay ninguna presión.\n\nEn el caso de ${focusedProduct.name} (${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}), lo que está registrado en nuestro catálogo es: ${focusedProduct.description}${promoNote} Su propósito es darte claridad práctica con información real, sin improvisar.\n\nNo voy a prometerte resultados ni descuentos que no estén publicados en el catálogo.${altSentence}\n\n¿Te ayudaría resolver alguna duda puntual sobre si se ajusta a tu momento actual, o prefieres revisarlo con un asesor humano?`,
         engineUsed: 'local',
         intent: 'objecion',
+        contextUsed,
         matchedProductIds: lowerAlt ? [focusedProduct.id, lowerAlt.id] : [focusedProduct.id],
         shouldCaptureLead: false,
         suggestedFollowUpReason: `Presentó objeción de precio/valor sobre ${focusedProduct.name}`,
@@ -774,6 +1078,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       reply: `Entiendo tu punto${addr} y es totalmente válido evaluarlo con calma. ${biz.objectionGuidelines || 'Prefiero ofrecerte información clara y verificable para que decidas sin presión.'}${altNote}\n\nSi me dices cuál opción estás considerando, te cuento exactamente qué incluye según el catálogo o te conecto con una persona del equipo.`,
       engineUsed: 'local',
       intent: 'objecion',
+      contextUsed: false,
       matchedProductIds: lowest ? [lowest.id] : [],
       shouldCaptureLead: false,
       suggestedFollowUpReason: 'Presentó objeción general; seguimiento consultivo',
@@ -782,33 +1087,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 5. Explicit comparison across catalog options
-  if (asksCompare && !focusedProduct) {
-    if (availableCatalog.length === 0) {
-      return {
-        reply: `En este momento no hay productos ni servicios activos en el catálogo de ${biz.name} para comparar. He marcado la consulta para que una persona del equipo pueda ayudarte.`,
-        engineUsed: 'local',
-        intent: 'consulta_producto',
-        matchedProductIds: [],
-        shouldCaptureLead: false,
-        suggestedFollowUpReason: 'Solicitó comparación con catálogo vacío',
-        requiresHuman: true,
-        ...extracted,
-      };
-    }
-    return {
-      reply: formatCatalogComparison(availableCatalog, input.faqs),
-      engineUsed: 'local',
-      intent: 'consulta_producto',
-      matchedProductIds: availableCatalog.map((p) => p.id),
-      shouldCaptureLead: false,
-      suggestedFollowUpReason: 'Comparó las opciones del catálogo',
-      requiresHuman: false,
-      ...extracted,
-    };
-  }
-
-  // 6. Named nonexistent plan with NO matching product
+  // 7. Named nonexistent plan with NO matching product
   if (namedMissingPlan && !focusedProduct) {
     const generalPlansFaq = findPlansFaq(input.faqs);
     if (!generalPlansFaq) {
@@ -819,7 +1098,9 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       return {
         reply: `Revisé el catálogo oficial y las preguntas frecuentes de ${biz.name}, pero no existe ningún "${namedMissingPlan}" registrado ni planes diferenciados definidos, así que no voy a inventar precios ni beneficios.\n\nHe marcado esta consulta para atención humana, quien podrá confirmarte si existe alguna modalidad especial.${optionsBlock}`,
         engineUsed: 'local',
-        intent: 'producto_inexistente',
+        intent: 'consulta_planes',
+        secondaryIntents: ['producto_inexistente'],
+        contextUsed: false,
         matchedProductIds: [],
         shouldCaptureLead: false,
         suggestedFollowUpReason: `Consultó plan inexistente (${namedMissingPlan})`,
@@ -829,12 +1110,17 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     }
   }
 
-  // 7. Focused product — single OR combined multi-intent handling!
-  if (focusedProduct && !asksServices && !asksProducts && !asksCatalog && !asksCompare) {
+  // 8. Focused product or service — single OR combined multi-intent handling
+  if (focusedProduct && !asksServices && !asksProducts && !asksCatalog) {
     const hasAnyRequestedDim =
-      asksDescription || asksPrice || asksPlans || asksDeliverables || showsBuyIntent || Boolean(namedMissingPlan);
+      asksDescription ||
+      asksPrice ||
+      asksPlans ||
+      asksDeliverables ||
+      showsBuyIntent ||
+      Boolean(namedMissingPlan);
 
-    // Pure purchase intent with no extra questions keeps a warm, direct closing response
+    // Pure hiring/purchase intent
     if (
       showsBuyIntent &&
       !asksDescription &&
@@ -843,14 +1129,16 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       !asksDeliverables &&
       !namedMissingPlan
     ) {
-      const cheapestNote = superlativeProduct && picksCheapest
-        ? `Es nuestra opción de menor inversión registrada en el catálogo.`
-        : '';
+      const cheapestNote =
+        superlativeProduct && picksCheapest
+          ? 'Es nuestra opción de menor inversión registrada en el catálogo. '
+          : '';
       if (!focusedProduct.available || (focusedProduct.stock !== null && focusedProduct.stock <= 0)) {
         return {
           reply: `Qué bueno saber de tu interés en ${focusedProduct.name}${addr}. Sin embargo, en este momento figura como ${availabilityText(focusedProduct)} en el catálogo, por lo que no puedo gestionar una reserva ni confirmar disponibilidad.\n\nSi deseas, puedo escalar tu consulta a atención humana para confirmar si habrá próximos cupos.`,
           engineUsed: 'local',
-          intent: 'interes_compra',
+          intent: 'contratacion',
+          contextUsed,
           matchedProductIds: [focusedProduct.id],
           shouldCaptureLead: false,
           suggestedFollowUpReason: `Interés en ${focusedProduct.name} actualmente no disponible`,
@@ -862,19 +1150,21 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         return {
           reply: `Me alegra que quieras avanzar con ${focusedProduct.name} (${typeLabel(focusedProduct.type)}, ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}, ${availabilityText(focusedProduct)})${addr}. ${cheapestNote}\n\nEstos son los pasos para comenzar:\n1. Revisa los detalles en el enlace oficial registrado: ${focusedProduct.purchaseUrl}\n2. Realiza el proceso únicamente por ese canal oficial; yo no confirmo pagos ni ventas hasta que sean verificados externamente.\n3. Si deseas acompañamiento antes de avanzar, dime si me autorizas registrar tus datos de contacto o te conecto con un asesor humano.`,
           engineUsed: 'local',
-          intent: 'interes_compra',
+          intent: 'contratacion',
+          contextUsed,
           matchedProductIds: [focusedProduct.id],
           shouldCaptureLead: false,
-          suggestedFollowUpReason: `Listo para comenzar con ${focusedProduct.name}`,
+          suggestedFollowUpReason: `Quiere contratar ${focusedProduct.name}`,
           requiresHuman: false,
           ...extracted,
         };
       }
       const promoClause = focusedProduct.promotion ? ` (${focusedProduct.promotion})` : '';
       return {
-        reply: `Excelente decisión${addr}. ${cheapestNote ? `${cheapestNote} ` : ''}${focusedProduct.name} (${typeLabel(focusedProduct.type)}) tiene un valor oficial de ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}${promoClause} y figura como ${availabilityText(focusedProduct)}.\n\nPara ser transparente contigo, en este momento no hay un enlace de pago ni agenda automática configurado en el catálogo, así que no puedo confirmar reservas, cobros ni pagos desde aquí.\n\nEl siguiente paso es coordinarlo directamente con el equipo humano de ${biz.name}. He dejado esta conversación preparada para atención humana; si además quieres que te contacten, por favor indícame tu nombre, teléfono o correo y confírmame si autorizas su registro.`,
+        reply: `Excelente decisión${addr}. ${cheapestNote}${focusedProduct.name} (${typeLabel(focusedProduct.type)}) tiene un valor oficial de ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}${promoClause} y figura como ${availabilityText(focusedProduct)}.\n\nPara ser transparente contigo, en este momento no hay un enlace de pago ni agenda automática configurado en el catálogo, así que no puedo confirmar reservas, cobros ni pagos desde aquí. Tampoco incluye conexión automática garantizada a WhatsApp Cloud API mientras no se configure externamente.\n\nEl siguiente paso es coordinarlo directamente con el equipo humano de ${biz.name}. He dejado esta conversación preparada para atención humana; si además quieres que te contacten, por favor indícame tu nombre, teléfono o correo y confírmame si autorizas su registro.`,
         engineUsed: 'local',
-        intent: 'interes_compra',
+        intent: 'contratacion',
+        contextUsed,
         matchedProductIds: [focusedProduct.id],
         shouldCaptureLead: false,
         suggestedFollowUpReason: `Quiere contratar ${focusedProduct.name}; coordinar cierre humano`,
@@ -883,12 +1173,12 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       };
     }
 
-    // Combined multi-intent or specific dimension query for a single catalog item
     if (hasAnyRequestedDim) {
       const built = buildSingleProductMultiIntentReply({
         product: focusedProduct,
         bizName: biz.name,
         addr,
+        contextUsed,
         dims: {
           desc: asksDescription,
           price: asksPrice,
@@ -902,7 +1192,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       return { ...built, ...extracted };
     }
 
-    // General single-product mention
+    // General single-product or single-service mention
     const promoClause = focusedProduct.promotion
       ? `\n• Promoción vigente registrada: ${focusedProduct.promotion}.`
       : '';
@@ -912,7 +1202,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     return {
       reply: `Sobre ${focusedProduct.name} (${typeLabel(focusedProduct.type)} · ${focusedProduct.category}):\n\n• Descripción registrada: ${focusedProduct.description}\n• Valor oficial individual: ${formatMoneySimple(focusedProduct.price, focusedProduct.currency)}\n• Disponibilidad: ${availabilityText(focusedProduct)}\n• Planes incluidos: sin planes ni modalidades diferenciados registrados.${promoClause}${linkClause}\n\n¿Te gustaría evaluar si se ajusta a tu caso, revisar otra alternativa o coordinar el siguiente paso?`,
       engineUsed: 'local',
-      intent: 'consulta_producto',
+      intent: focusedProduct.type === 'servicio' ? 'consulta_servicio' : 'consulta_producto',
+      contextUsed,
       matchedProductIds: [focusedProduct.id],
       shouldCaptureLead: false,
       suggestedFollowUpReason: null,
@@ -921,7 +1212,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 8. Multi-intent query WITHOUT a specific product named (e.g. "Hola, descríbeme el producto, el precio y los planes incluidos")
+  // 9. Multi-intent query WITHOUT a specific product named
   const multiIntentCount =
     Number(asksDescription) + Number(asksPrice) + Number(asksPlans) + Number(asksDeliverables);
   if (
@@ -935,7 +1226,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       return {
         reply: `En este momento el catálogo de ${biz.name} no tiene productos ni servicios publicados, así que no puedo darte precios, descripciones ni planes. He marcado la consulta para atención humana.`,
         engineUsed: 'local',
-        intent: 'consulta_detalle',
+        intent: asksPlans ? 'consulta_planes' : 'consulta_detalle',
+        contextUsed: false,
         matchedProductIds: [],
         shouldCaptureLead: false,
         suggestedFollowUpReason: 'Consulta de detalle/planes con catálogo vacío',
@@ -960,10 +1252,18 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         ? `Con mucho gusto${addr}. Como no especificaste cuál opción buscas, te comparto de forma organizada estos datos (${summaryList}) de todo nuestro catálogo oficial, distinguiendo productos y servicios:`
         : `Sobre planes y modalidades en ${biz.name}${addr}: actualmente no hay planes ni submodalidades diferenciados registrados en el catálogo. Cada opción se ofrece de forma individual así:`;
 
+    const secIntents: string[] = [];
+    if (multiIntentCount >= 2) {
+      if (asksPrice) secIntents.push('consulta_precio');
+      if (asksPlans && !secIntents.includes('consulta_planes')) secIntents.push('consulta_planes');
+    }
+
     return {
       reply: `${intro}\n\n${formatGroupedCatalog(availableCatalog, { includePlansNote: false, showDetailedDimensions: true }, input.faqs)}\n\nImportante: no existen planes diferenciados (como básico, pro o premium) ni entregables adicionales fuera de lo descrito arriba. Indícame cuál de estas opciones te interesa y me concentro únicamente en ella, o dime si deseas hablar con un asesor humano.`,
       engineUsed: 'local',
-      intent: 'consulta_detalle',
+      intent: asksPlans && multiIntentCount === 1 ? 'consulta_planes' : 'consulta_detalle',
+      secondaryIntents: secIntents.length > 0 ? secIntents : undefined,
+      contextUsed: false,
       matchedProductIds: availableCatalog.map((p) => p.id),
       shouldCaptureLead: false,
       suggestedFollowUpReason: `Consultó ${askedSummary.join(', ')} del catálogo`,
@@ -972,7 +1272,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 9. Purchase intent with no product specified
+  // 10. Hiring intent with no product specified
   if (showsBuyIntent && availableCatalog.length > 0) {
     const options = availableCatalog
       .slice(0, 4)
@@ -981,16 +1281,17 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     return {
       reply: `Con mucho gusto te ayudo a comenzar${addr}. Para orientarte correctamente sin confirmar pagos ni reservas antes de tiempo, ¿cuál de nuestras opciones registradas te interesa?\n\n${options}\n\nCuando me indiques cuál es (o si prefieres la más económica), te compartiré el estado real de disponibilidad y el paso siguiente.`,
       engineUsed: 'local',
-      intent: 'interes_compra',
+      intent: 'contratacion',
+      contextUsed: false,
       matchedProductIds: availableCatalog.slice(0, 4).map((p) => p.id),
       shouldCaptureLead: false,
-      suggestedFollowUpReason: 'Expresó intención de compra sin indicar opción específica',
+      suggestedFollowUpReason: 'Expresó intención de contratar sin indicar opción específica',
       requiresHuman: false,
       ...extracted,
     };
   }
 
-  // 10. Explicit FAQ match
+  // 11. Explicit FAQ match
   if (!asksServices && !asksProducts && !asksCatalog) {
     const faqMatch = findMatchingFaq(input.userMessage, input.faqs);
     if (faqMatch) {
@@ -998,7 +1299,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
         reply: `${faqMatch.answer}\n\n¿Deseas revisar alguno de nuestros productos o servicios o prefieres conversar con un asesor humano?`,
         engineUsed: 'local',
         intent: 'pregunta_frecuente',
-        matchedProductIds: focusedProduct ? [focusedProduct.id] : [],
+        contextUsed: false,
+        matchedProductIds: [],
         shouldCaptureLead: false,
         suggestedFollowUpReason: null,
         requiresHuman: false,
@@ -1007,7 +1309,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     }
   }
 
-  // 11. Listing services specifically
+  // 12. Listing services specifically
   if (asksServices && !asksProducts) {
     const services = availableCatalog.filter((p) => p.type === 'servicio');
     const productsCount = availableCatalog.filter((p) => p.type === 'producto').length;
@@ -1015,7 +1317,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       return {
         reply: `En este momento no tenemos servicios activos registrados en el catálogo de ${biz.name}, así que no voy a inventar opciones ni precios. He dejado marcada tu consulta por si deseas confirmarlo con una persona del equipo.`,
         engineUsed: 'local',
-        intent: 'consulta_producto',
+        intent: 'consulta_servicio',
+        contextUsed: false,
         matchedProductIds: [],
         shouldCaptureLead: false,
         suggestedFollowUpReason: 'Consultó servicios sin opciones activas',
@@ -1030,7 +1333,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     return {
       reply: `Actualmente en ${biz.name} ofrecemos estos servicios oficiales (cada valor corresponde al servicio individual, sin planes diferenciados registrados):\n\n${services.map(formatShortOptionLine).join('\n\n')}${extraProductNote}\n\n¿Cuál se parece más a lo que necesitas hoy? Puedo explicarte en detalle qué incluye o ayudarte a decidir sin compromiso.`,
       engineUsed: 'local',
-      intent: asksPrice ? 'consulta_precio' : 'consulta_producto',
+      intent: asksPrice ? 'consulta_precio' : 'consulta_servicio',
+      contextUsed: false,
       matchedProductIds: services.map((p) => p.id),
       shouldCaptureLead: false,
       suggestedFollowUpReason: null,
@@ -1039,13 +1343,14 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 12. Products / full catalog / general price list (organized and distinguishing Producto vs Servicio!)
+  // 13. Products / full catalog / general price list
   if (asksProducts || asksCatalog || asksPrice) {
     if (availableCatalog.length === 0) {
       return {
         reply: `En este momento el catálogo de ${biz.name} no tiene productos ni servicios publicados, así que no inventaré precios ni existencias. ¿Deseas que pase tu mensaje a atención humana para darte información oficial?`,
         engineUsed: 'local',
         intent: 'consulta_producto',
+        contextUsed: false,
         matchedProductIds: [],
         shouldCaptureLead: false,
         suggestedFollowUpReason: 'Consultó catálogo vacío; atención humana',
@@ -1068,6 +1373,8 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       reply: `${header}\n\n${grouped}\n\n¿Cuál llama más tu atención? Puedo detallarte una opción específica, compararlas o ayudarte a comenzar sin compromiso.`,
       engineUsed: 'local',
       intent: asksPrice && !asksProducts && !asksCatalog ? 'consulta_precio' : 'consulta_producto',
+      secondaryIntents: asksProducts && asksPrice ? ['consulta_precio'] : undefined,
+      contextUsed: false,
       matchedProductIds: availableCatalog.map((p) => p.id),
       shouldCaptureLead: false,
       suggestedFollowUpReason: asksPrice ? 'Solicitó información de precios y catálogo' : null,
@@ -1076,12 +1383,13 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 13. Greeting
+  // 14. Greeting
   if (isGreeting) {
     return {
-      reply: `${biz.welcomeMessage || `¡Hola${addr}! Soy SELLER JAIR, asistente comercial de ${biz.name}.`}\n\nPuedo contarte qué productos y servicios están disponibles, precios reales del catálogo, comparar opciones o resolver tus dudas con honestidad. ¿Qué necesitas hoy?`,
+      reply: `${biz.welcomeMessage || `¡Hola${addr}! Soy SELLER JAIR, asistente comercial de ${biz.name}.`}\n\nPuedo contarte qué productos y servicios están disponibles, precios reales del catálogo, comparar opciones o recomendarte por dónde empezar según tu situación. ¿Qué necesitas hoy?`,
       engineUsed: 'local',
       intent: 'saludo',
+      contextUsed: false,
       matchedProductIds: [],
       shouldCaptureLead: false,
       suggestedFollowUpReason: null,
@@ -1090,11 +1398,11 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 14. Missing info / Nonexistent product detection (NO hallucination, honest handoff)
+  // 15. Missing info / Nonexistent product detection
   const keywords = extractKeywords(input.userMessage);
   const looksLikeCatalogAsk =
     keywords.length > 0 &&
-    /(tienen|venden|ofrecen|manejan|hay|busco|necesito|hacen|disponible|curso|taller|libro|plan|paquete|asesoria|terapia|software|app|camisa|zapato|celular|laptop|servicio|producto|precio|cuesta|vale|incluye|\?)/.test(
+    /(tienen|venden|ofrecen|manejan|hay|busco|hacen|disponible|curso|taller|libro|plan|paquete|terapia|software|app|camisa|zapato|celular|laptop|servicio|producto|precio|cuesta|vale|incluye|\?)/.test(
       q,
     );
 
@@ -1110,6 +1418,7 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
       reply: `Gracias por preguntar${addr}. Revisé el catálogo y las preguntas frecuentes oficiales de ${biz.name} y no tengo información registrada sobre eso, por lo que no voy a inventar disponibilidad, planes, características ni precios.\n\nHe marcado esta conversación para revisión de un asesor humano, quien podrá confirmarte si existe fuera del catálogo o darte una orientación exacta.${altText}\n\n¿Te gustaría explorar alguna de estas opciones mientras tanto?`,
       engineUsed: 'local',
       intent: 'producto_inexistente',
+      contextUsed: false,
       matchedProductIds: [],
       shouldCaptureLead: false,
       suggestedFollowUpReason: 'Consultó información o producto no registrado en el catálogo',
@@ -1118,11 +1427,12 @@ export function runConversationalLocalEngine(input: LocalEngineInput): SellerAIR
     };
   }
 
-  // 15. General calm fallback
+  // 16. General calm fallback
   return {
-    reply: `Gracias por escribirnos${addr}. Para ayudarte con información precisa —sin inventar nada que no esté en nuestro catálogo— puedes preguntarme por los productos o servicios disponibles, sus precios, qué incluye alguna opción, si tiene planes diferenciados o solicitar atención con una persona del equipo.`,
+    reply: `Gracias por escribirnos${addr}. Para ayudarte con información precisa —sin inventar nada que no esté en nuestro catálogo— puedes contarme qué problema buscas resolver, preguntarme por los productos o servicios disponibles, sus precios, comparar opciones o solicitar atención con una persona del equipo.`,
     engineUsed: 'local',
-    intent: 'general',
+    intent: 'consulta_general',
+    contextUsed: false,
     matchedProductIds: [],
     shouldCaptureLead: false,
     suggestedFollowUpReason: null,

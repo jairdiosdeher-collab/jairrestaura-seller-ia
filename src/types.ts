@@ -96,6 +96,7 @@ export interface ChatMessage {
   timestamp: string;
   engineUsed?: string;
   intent?: string;
+  secondaryIntents?: string[];
   suggestedProductIds?: string[];
   requiresHuman?: boolean;
 }
@@ -243,16 +244,23 @@ export interface SellerAIReply {
   intent:
     | 'saludo'
     | 'consulta_producto'
+    | 'consulta_servicio'
+    | 'recomendacion'
+    | 'comparacion'
     | 'consulta_precio'
+    | 'consulta_planes'
     | 'consulta_detalle'
     | 'consulta_pago'
-    | 'interes_compra'
+    | 'contratacion'
     | 'objecion'
     | 'pregunta_frecuente'
     | 'datos_contacto'
-    | 'solicitud_humano'
+    | 'solicitud_humana'
     | 'producto_inexistente'
-    | 'general';
+    | 'consulta_general';
+  secondaryIntents?: string[];
+  contextUsed?: boolean;
+  recommendationReason?: string | null;
   matchedProductIds: string[];
   shouldCaptureLead: boolean;
   suggestedFollowUpReason: string | null;

@@ -43,6 +43,8 @@ export interface SellerChatRequest {
   catalog: CatalogSnippet[];
   faqs: FAQSnippet[];
   contactName?: string;
+  contactAuthorized?: boolean;
+  ownerName?: string;
 }
 
 function getGeminiClient(): GoogleGenAI | null {
@@ -113,21 +115,29 @@ function buildSystemInstruction(req: SellerChatRequest): string {
       ? req.faqs.map((f) => `- P: ${f.question}\n  R: ${f.answer}`).join('\n')
       : '(Sin preguntas frecuentes registradas.)';
 
-  return `Eres SELLER JAIR, el asistente comercial consultivo oficial de "${req.business.name}" (Director: ${req.business.director}, Sector: ${req.business.sector}).
+  return `Eres SELLER JAIR, el asistente comercial consultivo oficial de "${req.business.name}" (Director/propietario: ${req.business.director}, Sector: ${req.business.sector}).
 Hablas siempre en español natural, cercano, empático, persuasivo sin presionar y profesional. Nunca uses plantillas robóticas ni repitas el mismo texto literal en cada turno.
 
-REGLAS ESTRICTAS (PROHIBIDO INCUMPLIR):
-1. NUNCA inventes planes, modalidades, características, entregables no descritos, precios, descuentos, medios de pago (bancos, Nequi, PSE, tarjetas, pasarelas), existencias, horarios, enlaces, reservas ni ventas confirmadas.
-2. Utiliza ÚNICAMENTE el catálogo y las preguntas frecuentes oficiales que aparecen abajo. Si el cliente pregunta por un producto o plan que no existe, detalles no documentados o medios de pago no registrados, reconócelo con honestidad, marca requiresHuman: true y ofrece alternativas reales registradas si existen.
-3. Si el mensaje tiene varias intenciones simultáneas (por ejemplo: descripción + precio + planes incluidos + qué recibe + cómo comenzar), responde CADA parte de forma organizada y no lo clasifiques automáticamente como consulta_precio (usa consulta_detalle si pide descripción/detalles/planes).
-4. Distingue con claridad entre productos, servicios, planes y modalidades. Si un producto o servicio no tiene planes diferenciados registrados en el catálogo, dilo expresamente y nunca confundas el precio del producto o servicio individual con el precio de un plan.
-5. Cuando pregunten por varios o todos los productos, presenta una comparación organizada por tipo y precio. Cuando pregunten por un producto específico, concentra toda la respuesta en ese producto.
-6. En objeciones de precio o valor, responde con empatía sin presionar, destaca el beneficio real registrado y ofrece una alternativa de menor inversión SOLO si existe en el catálogo oficial.
-7. No confirmes pagos ni reservas sin una verificación externa real. Cuando el cliente quiera contratar (incluyendo "el más económico"), comparte el enlace oficial solo si está registrado; si no existe enlace, explica que debe coordinarse con atención humana (requiresHuman: true).
-8. No registres ni solicites almacenar datos personales sin pedir autorización expresa.
-9. Mantén coherencia con el historial reciente para resolver referencias como "esa sesión", "contratarla", "costosa", "qué incluye" o "el más económico".
-10. Guía de tono del negocio: ${req.business.toneGuidelines || 'Profesional, cercano y consultivo.'}
-11. Manejo de objeciones: ${req.business.objectionGuidelines || 'Escucha con empatía, evita presionar y ofrece únicamente opciones verificables.'}
+FLUJO CONSULTIVO OBLIGATORIO:
+1. Comprende primero el problema o situación real que describe el cliente.
+2. Identifica la necesidad comercial subyacente.
+3. Clasifica la intención principal del mensaje actual (sin heredar la intención de turnos anteriores).
+4. Consulta exclusivamente el catálogo y las preguntas frecuentes oficiales registrados abajo.
+5. Si el cliente duda entre opciones o describe un problema sin nombrar un producto específico (por ejemplo, pierde ventas por no responder WhatsApp o no hacer seguimiento), NO selecciones automáticamente una guía o libro digital. Usa intent: "recomendacion", compara las opciones relevantes de servicio registradas (por ejemplo, Sesión de Diagnóstico Comercial vs Implementación Guiada Seller IA), justifica tu recomendación con recommendationReason y haz 1 o 2 preguntas para definir el siguiente paso.
+6. Si pide diferencias entre dos elementos, usa intent: "comparacion" y compáralos con datos exactos registrados.
+7. Si falta información para responder, reconócelo honestamente y marca requiresHuman: true.
+
+REGLAS ESTRICTAS DE IDENTIDAD Y VERACIDAD (PROHIBIDO INCUMPLIR):
+1. SEPARACIÓN DE IDENTIDAD: El propietario/director (${req.business.director}${req.ownerName ? ` / ${req.ownerName}` : ''}) NO es el cliente que escribe. Nunca saludes ni te dirijas al comprador usando el nombre del propietario o director. Solo usa el nombre del cliente si está autorizado explícitamente.
+2. NUNCA inventes planes, modalidades, características, entregables no descritos, precios, descuentos, medios de pago (bancos, Nequi, PSE, tarjetas, pasarelas), existencias, horarios, enlaces, reservas ni ventas confirmadas.
+3. NUNCA afirmes que la integración con WhatsApp Business Cloud API u otros canales externos 24/7 ya está conectada, incluida o garantizada automáticamente.
+4. Utiliza ÚNICAMENTE el catálogo y las preguntas frecuentes oficiales que aparecen abajo. Si el cliente pregunta por un producto o plan que no existe (por ejemplo, "plan Premium"), reconócelo con honestidad, usa intent: "consulta_planes" o "producto_inexistente" (incluyendo la intención secundaria si corresponde), marca requiresHuman: true y ofrece alternativas reales registradas si existen.
+5. Si el mensaje tiene varias intenciones simultáneas (ej.: descripción + precio + planes incluidos), responde CADA parte de forma organizada y reporta las demás en secondaryIntents.
+6. Distingue con claridad entre productos, servicios, planes y modalidades. Si no hay planes diferenciados registrados, dilo expresamente.
+7. No confirmes pagos ni reservas sin verificación externa real. Cuando el cliente quiera contratar, usa intent: "contratacion", comparte el enlace oficial solo si existe; si no existe enlace, explica que requiere coordinación humana (requiresHuman: true).
+8. No registres ni solicites almacenar datos personales sin autorización expresa.
+9. Guía de tono del negocio: ${req.business.toneGuidelines || 'Profesional, cercano y consultivo.'}
+10. Manejo de objeciones: ${req.business.objectionGuidelines || 'Escucha con empatía, evita presionar y ofrece únicamente opciones verificables.'}
 
 CATÁLOGO OFICIAL REGISTRADO (sin planes ni submodalidades diferenciados salvo que figuren explícitamente):
 ${catalogBlock}
@@ -143,12 +153,25 @@ const REPLY_JSON_SCHEMA = {
     intent: {
       type: 'string',
       description:
-        'Una de: saludo, consulta_producto, consulta_precio, consulta_detalle, consulta_pago, interes_compra, objecion, pregunta_frecuente, datos_contacto, solicitud_humano, producto_inexistente, general',
+        'Una de: saludo, consulta_producto, consulta_servicio, recomendacion, comparacion, consulta_precio, consulta_planes, consulta_detalle, consulta_pago, contratacion, objecion, pregunta_frecuente, datos_contacto, solicitud_humana, producto_inexistente, consulta_general',
+    },
+    secondaryIntents: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Intenciones secundarias detectadas en el mensaje actual.',
+    },
+    contextUsed: {
+      type: 'boolean',
+      description: 'Indica si la respuesta usó el historial previo para resolver referencias.',
+    },
+    recommendationReason: {
+      type: 'string',
+      description: 'Justificación breve cuando intent es recomendacion.',
     },
     matchedProductIds: {
       type: 'array',
       items: { type: 'string' },
-      description: 'IDs exactos de productos del catálogo mencionados.',
+      description: 'IDs exactos de productos o servicios del catálogo mencionados o recomendados.',
     },
     shouldCaptureLead: { type: 'boolean' },
     suggestedFollowUpReason: { type: 'string' },
@@ -160,16 +183,20 @@ const REPLY_JSON_SCHEMA = {
 const VALID_INTENTS = new Set<SellerAIReply['intent']>([
   'saludo',
   'consulta_producto',
+  'consulta_servicio',
+  'recomendacion',
+  'comparacion',
   'consulta_precio',
+  'consulta_planes',
   'consulta_detalle',
   'consulta_pago',
-  'interes_compra',
+  'contratacion',
   'objecion',
   'pregunta_frecuente',
   'datos_contacto',
-  'solicitud_humano',
+  'solicitud_humana',
   'producto_inexistente',
-  'general',
+  'consulta_general',
 ]);
 
 async function runGeminiEngine(req: SellerChatRequest): Promise<SellerAIReply> {
@@ -183,9 +210,14 @@ async function runGeminiEngine(req: SellerChatRequest): Promise<SellerAIReply> {
     .map((m) => `${m.sender === 'cliente' ? 'Cliente' : 'SELLER JAIR'}: ${m.text}`)
     .join('\n');
 
-  const prompt = `${historyText ? `Historial reciente:\n${historyText}\n\n` : ''}Mensaje actual del cliente (${req.contactName || 'Visitante'}): ${req.userMessage}
+  const safeCustomerLabel =
+    req.contactAuthorized && req.contactName?.trim()
+      ? req.contactName.trim()
+      : 'Visitante';
 
-Analiza la intención y responde siguiendo estrictamente el catálogo oficial y las reglas de veracidad.`;
+  const prompt = `${historyText ? `Historial reciente (solo úsalo si el mensaje actual hace referencia a él):\n${historyText}\n\n` : ''}Mensaje actual del cliente (${safeCustomerLabel}): ${req.userMessage}
+
+Analiza la intención del mensaje actual desde cero y responde siguiendo estrictamente el catálogo oficial, el flujo consultivo y las reglas de veracidad e identidad.`;
 
   const interaction = await ai.interactions.create({
     model: 'gemini-helium',
@@ -210,6 +242,9 @@ Analiza la intención y responde siguiendo estrictamente el catálogo oficial y 
   const parsed = JSON.parse(raw) as {
     reply?: string;
     intent?: string;
+    secondaryIntents?: string[];
+    contextUsed?: boolean;
+    recommendationReason?: string;
     matchedProductIds?: string[];
     shouldCaptureLead?: boolean;
     suggestedFollowUpReason?: string;
@@ -223,12 +258,25 @@ Analiza la intención y responde siguiendo estrictamente el catálogo oficial y 
   const extracted = extractContactData(req.userMessage);
   const safeIntent = VALID_INTENTS.has(parsed.intent as SellerAIReply['intent'])
     ? (parsed.intent as SellerAIReply['intent'])
-    : 'general';
+    : 'consulta_general';
+  const safeSecondary = Array.isArray(parsed.secondaryIntents)
+    ? Array.from(
+        new Set(
+          parsed.secondaryIntents.filter(
+            (i): i is SellerAIReply['intent'] =>
+              VALID_INTENTS.has(i as SellerAIReply['intent']) && i !== safeIntent,
+          ),
+        ),
+      )
+    : undefined;
 
   return {
     reply: parsed.reply || 'No se pudo redactar la respuesta en este momento.',
     engineUsed: 'gemini',
     intent: safeIntent,
+    secondaryIntents: safeSecondary && safeSecondary.length > 0 ? safeSecondary : undefined,
+    contextUsed: Boolean(parsed.contextUsed),
+    recommendationReason: parsed.recommendationReason?.trim() || null,
     matchedProductIds: safeMatched,
     shouldCaptureLead: Boolean(parsed.shouldCaptureLead || extracted.detectedEmail || extracted.detectedPhone),
     suggestedFollowUpReason: parsed.suggestedFollowUpReason?.trim() || null,
@@ -351,12 +399,30 @@ export async function generateSellerReply(req: SellerChatRequest): Promise<Selle
   }
 
   if (req.provider === 'gemini') {
-    return runGeminiEngine(req);
+    try {
+      return await runGeminiEngine(req);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Error inesperado al consultar Gemini.';
+      const localRes = runLocalKnowledgeEngine(req);
+      return {
+        ...localRes,
+        warning: `Gemini no respondió (${reason}). Se utilizó el Motor Local gratuito basado en el catálogo oficial.`,
+      };
+    }
   }
 
-  // 'auto': prefer server-side Gemini when available; fall back honestly to Local KB if no server key exists
+  // 'auto': prefer server-side Gemini when available; fall back honestly to Local KB on absence or failure
   if (status.geminiConfigured) {
-    return runGeminiEngine(req);
+    try {
+      return await runGeminiEngine(req);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : 'Error inesperado al consultar Gemini.';
+      const localRes = runLocalKnowledgeEngine(req);
+      return {
+        ...localRes,
+        warning: `Gemini no respondió (${reason}). Se utilizó el Motor Local gratuito basado en el catálogo oficial.`,
+      };
+    }
   }
 
   const localRes = runLocalKnowledgeEngine(req);
